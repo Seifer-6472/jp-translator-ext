@@ -1,391 +1,327 @@
-const CACHE_STORAGE_KEY = "sjt_translation_cache_v2";
-const MAX_CACHE_ENTRIES = 2500;
+// Service worker 本体: 外部 API への送信（API キーはここでだけ読む）・キャッシュ・利用量・ショートカット
+importScripts(
+  "src/shared/config.js",
+  "src/shared/settings.js",
+  "src/shared/tab-flow.js",
+  "src/content/markup.js",
+  "src/background/http.js",
+  "src/background/cache.js",
+  "src/background/usage.js",
+  "src/background/gemini.js",
+  "src/background/deepl.js"
+);
 
-// トークン節約のため指示文は高密度・簡潔に最適化
-const GEMINI_STYLE_PROMPTS = {
-  standard: "自然な日本語へ。固有名詞・記号は維持。",
-  tech: "IT技術文書向け。API/関数/コマンド/設定キー/一般的IT用語は英語維持で簡潔に。",
-  polite: "丁寧な「です・ます調」でビジネス・公式文書向けに。",
-  casual: "自然で親しみやすい口語表現で。",
-  literal: "意訳や省略を抑え原文に忠実に。"
-};
+const C = SJT_CONFIG;
+const ST = SJT_SETTINGS;
+const { ApiError } = SJT_HTTP;
 
-// モデルごとに動作確認済みの thinkingConfig を記憶
-const modelThinkingCache = new Map();
+// API キーを含む storage.local を content script（Web ページと同じレンダラ）から読めないようにする
+try {
+  const p = chrome.storage.local.setAccessLevel?.({ accessLevel: "TRUSTED_CONTEXTS" });
+  if (p && typeof p.catch === "function") p.catch((err) => console.warn("[SJT] setAccessLevel failed:", err));
+} catch (err) {
+  console.warn("[SJT] setAccessLevel failed:", err);
+}
 
-function getThinkingStrategies(targetModel) {
-  const lower = targetModel.toLowerCase();
-  if (lower.includes("2.5")) {
-    return [{ thinkingBudget: 0 }, null];
+// 旧バージョンからの移行: 旧キー apiKey を一度だけ deeplApiKey へ移して削除し、平文キャッシュも消す
+async function migrateStorage() {
+  const data = await chrome.storage.local.get(["apiKey", "deeplApiKey"]);
+  if (typeof data.apiKey === "string" && data.apiKey.trim() && data.deeplApiKey === undefined) {
+    await chrome.storage.local.set({ deeplApiKey: data.apiKey.trim() });
   }
-  if (
-    lower.includes("gemini-4") ||
-    lower.includes("3.8") ||
-    lower.includes("3.7") ||
-    lower.includes("pro")
-  ) {
-    return [{ thinkingLevel: "LOW" }, null];
+  await chrome.storage.local.remove(["apiKey", ...C.CACHE.legacyStorageKeys]);
+}
+
+chrome.runtime.onInstalled.addListener(() => {
+  migrateStorage().catch((err) => console.warn("[SJT] migration failed:", err));
+});
+
+function validateTexts(texts) {
+  if (!Array.isArray(texts) || texts.length === 0 || texts.length > C.LIMITS.maxTextsPerRequest) {
+    throw new ApiError("BAD_REQUEST", "翻訳する文章の指定が正しくありません。");
   }
-  return [{ thinkingLevel: "MINIMAL" }, { thinkingLevel: "LOW" }, null];
-}
-
-// インメモリLRUキャッシュ
-let memoryCache = null;
-let cacheLoadPromise = null;
-let cacheSaveTimer = null;
-
-async function ensureCacheLoaded() {
-  if (memoryCache) return memoryCache;
-  if (!cacheLoadPromise) {
-    cacheLoadPromise = new Promise((resolve) => {
-      chrome.storage.local.get([CACHE_STORAGE_KEY], (data) => {
-        const entries = Array.isArray(data[CACHE_STORAGE_KEY])
-          ? data[CACHE_STORAGE_KEY]
-          : [];
-        memoryCache = new Map(entries);
-        resolve(memoryCache);
-      });
-    });
-  }
-  return cacheLoadPromise;
-}
-
-function scheduleCacheSave() {
-  if (cacheSaveTimer) clearTimeout(cacheSaveTimer);
-  cacheSaveTimer = setTimeout(() => {
-    cacheSaveTimer = null;
-    if (!memoryCache) return;
-    chrome.storage.local.set({
-      [CACHE_STORAGE_KEY]: Array.from(memoryCache.entries())
-    });
-  }, 800);
-}
-
-function getCachedTranslation(cache, fullKey) {
-  if (!cache.has(fullKey)) return undefined;
-  const val = cache.get(fullKey);
-  cache.delete(fullKey);
-  cache.set(fullKey, val);
-  return val;
-}
-
-function setCachedTranslation(cache, fullKey, value) {
-  if (cache.has(fullKey)) {
-    cache.delete(fullKey);
-  }
-  cache.set(fullKey, value);
-  while (cache.size > MAX_CACHE_ENTRIES) {
-    const oldestKey = cache.keys().next().value;
-    cache.delete(oldestKey);
-  }
-}
-
-async function clearTranslationCache() {
-  memoryCache = new Map();
-  if (cacheSaveTimer) {
-    clearTimeout(cacheSaveTimer);
-    cacheSaveTimer = null;
-  }
-  await chrome.storage.local.remove(CACHE_STORAGE_KEY);
-}
-
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-async function fetchWithRetry(url, options, maxRetries = 2) {
-  let attempt = 0;
-  while (true) {
-    const res = await fetch(url, options);
-    if ((res.status === 429 || res.status === 503 || res.status === 500) && attempt < maxRetries) {
-      const waitMs = 600 * Math.pow(2, attempt) + Math.floor(Math.random() * 250);
-      attempt++;
-      await sleep(waitMs);
-      continue;
+  for (const t of texts) {
+    if (typeof t !== "string" || t.length > C.LIMITS.maxCharsPerText) {
+      throw new ApiError("BAD_REQUEST", "翻訳する文章の指定が正しくありません。");
     }
-    return res;
   }
+  return texts;
 }
 
-async function handleDeepLRaw({ texts, apiKey }) {
-  if (!apiKey?.trim()) {
-    throw new Error("DeepLのAPIキーが設定されていません。");
-  }
+// content 側の validate と同じ厳密な構造検証を使い、崩れた訳をキャッシュしない
+function markupTagsMatch(source, translated) {
+  return SJT.markup.validatePair(source, translated);
+}
 
-  const key = apiKey.trim();
-  const endpoint = key.endsWith(":fx")
-    ? "https://api-free.deepl.com/v2/translate"
-    : "https://api.deepl.com/v2/translate";
-
-  const res = await fetchWithRetry(endpoint, {
-    method: "POST",
-    headers: {
-      "Authorization": "DeepL-Auth-Key " + key,
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify({
-      text: texts,
-      target_lang: "JA"
-    })
+// 同じ原文はまとめて 1 回だけ送り、訳が取れなかった（null の）要素はキャッシュしない
+// accept: 訳文を採用してよいかの確認（タグが崩れた訳はキャッシュせず、content 側がテキストノード単位で訳し直す）
+async function translateWithCache({ texts, namespace, readCache, writeCache, fetcher, accept = () => true }) {
+  const results = new Array(texts.length).fill(null);
+  const positions = new Map();
+  texts.forEach((t, i) => {
+    if (!positions.has(t)) positions.set(t, []);
+    positions.get(t).push(i);
   });
+  const unique = Array.from(positions.keys());
 
-  if (!res.ok) {
-    const msg = await res.text();
-    throw new Error("DeepL HTTP " + res.status + ": " + msg);
-  }
-
-  const data = await res.json();
-  return {
-    translations: data.translations.map((item) => item.text),
-    usage: { inputTokens: 0, outputTokens: 0, thoughtTokens: 0 },
-    apiCalls: 1
-  };
-}
-
-function parseJsonStringArray(rawText) {
-  const cleaned = rawText
-    .trim()
-    .replace(/^\x60{3}(?:json)?\s*/i, "")
-    .replace(/\s*\x60{3}$/i, "")
-    .trim();
-
-  const parsed = JSON.parse(cleaned);
-  if (!Array.isArray(parsed)) {
-    throw new Error("Geminiの応答がJSON配列ではありませんでした。");
-  }
-  return parsed.map((item) => (typeof item === "string" ? item : String(item ?? "")));
-}
-
-async function callGeminiOnce({ texts, apiKey, model, style, customPrompt }) {
-  const key = apiKey.trim();
-  const targetModel = (model || "gemini-3.5-flash-lite").trim();
-  const endpoint =
-    "https://generativelanguage.googleapis.com/v1beta/models/" +
-    encodeURIComponent(targetModel) +
-    ":generateContent";
-
-  const styleGuide = GEMINI_STYLE_PROMPTS[style] || GEMINI_STYLE_PROMPTS.standard;
-  const extraGuide = customPrompt?.trim() ? "追加:" + customPrompt.trim() : "";
-
-  const systemText = [
-    "JSON文字列配列の各要素を日本語へ翻訳し、同じ要素数・順序のJSON配列のみ返却。",
-    "方針:" + styleGuide,
-    extraGuide
-  ].filter(Boolean).join("\n");
-
-  const makePayload = (thinkingConfig) => {
-    const generationConfig = {
-      temperature: 0.1,
-      responseMimeType: "application/json",
-      responseSchema: {
-        type: "ARRAY",
-        items: { type: "STRING" }
-      }
-    };
-    if (thinkingConfig) {
-      generationConfig.thinkingConfig = thinkingConfig;
+  let keys = null;
+  let cached = new Map();
+  const epoch = SJT_CACHE.currentEpoch();
+  if (readCache || writeCache) {
+    try {
+      keys = await Promise.all(unique.map((t) => SJT_CACHE.keyFor(namespace, t)));
+      if (readCache) cached = await SJT_CACHE.getMany(keys);
+    } catch (err) {
+      console.warn("[SJT] cache unavailable:", err);
+      keys = null;
     }
-    return {
-      systemInstruction: {
-        parts: [{ text: systemText }]
-      },
-      contents: [
-        {
-          role: "user",
-          parts: [{ text: JSON.stringify(texts) }]
-        }
-      ],
-      generationConfig
-    };
-  };
-
-  const candidates = modelThinkingCache.has(targetModel)
-    ? [modelThinkingCache.get(targetModel)]
-    : getThinkingStrategies(targetModel);
-
-  let res = null;
-  let lastErrText = "";
-
-  for (let i = 0; i < candidates.length; i++) {
-    const thinkingConfig = candidates[i];
-    res = await fetchWithRetry(endpoint, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-goog-api-key": key
-      },
-      body: JSON.stringify(makePayload(thinkingConfig))
-    });
-
-    if (res.ok) {
-      modelThinkingCache.set(targetModel, thinkingConfig);
-      break;
-    }
-
-    lastErrText = await res.text();
-    const hasNext = i < candidates.length - 1;
-    if (res.status === 400 && thinkingConfig && hasNext) {
-      continue;
-    }
-    throw new Error("Gemini HTTP " + res.status + ": " + lastErrText);
   }
 
-  const data = await res.json();
-  const rawText = data?.candidates?.[0]?.content?.parts
-    ?.map((p) => p.text || "")
-    .join("") || "";
-
-  if (!rawText) {
-    const reason = data?.candidates?.[0]?.finishReason || "EMPTY_RESPONSE";
-    throw new Error("Geminiから翻訳結果を取得できませんでした (" + reason + ")");
-  }
-
-  const usageMeta = data?.usageMetadata || {};
-  const usage = {
-    inputTokens: usageMeta.promptTokenCount || 0,
-    outputTokens: usageMeta.candidatesTokenCount || 0,
-    thoughtTokens: usageMeta.thoughtsTokenCount || 0
-  };
-
-  return {
-    translations: parseJsonStringArray(rawText),
-    usage,
-    apiCalls: 1
-  };
-}
-
-async function handleGeminiRaw(params, depth = 0) {
-  if (!params.apiKey?.trim()) {
-    throw new Error("GeminiのAPIキーが設定されていません。");
-  }
-
-  const result = await callGeminiOnce(params);
-
-  if (result.translations.length === params.texts.length) {
-    return result;
-  }
-
-  if (params.texts.length > 1 && depth < 2) {
-    const mid = Math.ceil(params.texts.length / 2);
-    const left = await handleGeminiRaw({ ...params, texts: params.texts.slice(0, mid) }, depth + 1);
-    const right = await handleGeminiRaw({ ...params, texts: params.texts.slice(mid) }, depth + 1);
-    return {
-      translations: [...left.translations, ...right.translations],
-      usage: {
-        inputTokens: result.usage.inputTokens + left.usage.inputTokens + right.usage.inputTokens,
-        outputTokens: result.usage.outputTokens + left.usage.outputTokens + right.usage.outputTokens,
-        thoughtTokens: result.usage.thoughtTokens + left.usage.thoughtTokens + right.usage.thoughtTokens
-      },
-      apiCalls: result.apiCalls + left.apiCalls + right.apiCalls
-    };
-  }
-
-  const aligned = params.texts.map((orig, i) => result.translations[i] || orig);
-  return { ...result, translations: aligned };
-}
-
-async function translateWithCache({ texts, namespace, useCache, fetcher }) {
-  const results = new Array(texts.length);
-  const missedTextToIndices = new Map();
   let cacheHits = 0;
-
-  const cache = useCache ? await ensureCacheLoaded() : null;
-
-  for (let i = 0; i < texts.length; i++) {
-    const text = texts[i];
-    if (cache) {
-      const fullKey = namespace + "\0" + text;
-      const hit = getCachedTranslation(cache, fullKey);
-      if (hit !== undefined) {
-        results[i] = hit;
-        cacheHits++;
-        continue;
-      }
-    }
-    if (!missedTextToIndices.has(text)) {
-      missedTextToIndices.set(text, []);
-    }
-    missedTextToIndices.get(text).push(i);
-  }
-
-  const missedTexts = Array.from(missedTextToIndices.keys());
-  if (missedTexts.length === 0) {
-    if (cache && cacheHits > 0) scheduleCacheSave();
-    return {
-      translations: results,
-      usage: { inputTokens: 0, outputTokens: 0, thoughtTokens: 0 },
-      cacheHits,
-      apiCalls: 0
-    };
-  }
-
-  const fetched = await fetcher(missedTexts);
-  missedTexts.forEach((origText, idx) => {
-    const translated = fetched.translations[idx] ?? origText;
-    for (const targetIdx of missedTextToIndices.get(origText)) {
-      results[targetIdx] = translated;
-    }
-    if (cache && typeof translated === "string" && translated.trim()) {
-      setCachedTranslation(cache, namespace + "\0" + origText, translated);
+  const missed = [];
+  unique.forEach((text, idx) => {
+    const hit = keys ? cached.get(keys[idx]) : undefined;
+    if (typeof hit === "string") {
+      for (const i of positions.get(text)) results[i] = hit;
+      cacheHits += positions.get(text).length;
+    } else {
+      missed.push(idx);
     }
   });
 
-  if (cache) scheduleCacheSave();
+  const empty = { inputTokens: 0, outputTokens: 0, thoughtTokens: 0 };
+  if (missed.length === 0) {
+    return { translations: results, usage: empty, cacheHits, apiCalls: 0, billedChars: 0 };
+  }
 
+  const fetched = await fetcher(missed.map((idx) => unique[idx]));
+  const toStore = [];
+  missed.forEach((idx, j) => {
+    const translated = fetched.translations[j];
+    if (typeof translated !== "string" || !translated.trim()) return;
+    if (!accept(unique[idx], translated)) return;
+    for (const i of positions.get(unique[idx])) results[i] = translated;
+    if (keys && writeCache) toStore.push({ k: keys[idx], v: translated });
+  });
+  if (toStore.length > 0) {
+    // 応答を返す前に書き込みを終える（SW が停止しても保存が失われないように）
+    try {
+      await SJT_CACHE.putMany(toStore, epoch);
+    } catch (err) {
+      console.warn("[SJT] cache write failed:", err);
+    }
+  }
   return {
     translations: results,
-    usage: fetched.usage,
+    usage: fetched.usage || empty,
     cacheHits,
-    apiCalls: fetched.apiCalls
+    apiCalls: fetched.apiCalls || 0,
+    billedChars: fetched.billedChars || 0
   };
 }
 
-chrome.runtime.onMessage.addListener((req, sender, sendResponse) => {
-  if (req.type === "GEMINI_TRANSLATE") {
-    const model = (req.model || "gemini-3.5-flash-lite").trim();
-    const style = req.style || "standard";
-    const customPrompt = (req.customPrompt || "").trim();
-    const namespace = "gemini|" + model + "|" + style + "|" + customPrompt;
+async function handleTranslateBatch(msg, sender) {
+  const engine = msg.engine;
+  if (engine !== "gemini" && engine !== "deepl") throw new ApiError("BAD_REQUEST", "不明な翻訳エンジンです。");
+  const texts = validateTexts(msg.texts);
+  const format = msg.format === "markup" ? "markup" : "plain";
+  const options = msg.options && typeof msg.options === "object" ? msg.options : {};
+  const settings = await ST.load();
+  const label = C.ENGINES[engine].label;
 
-    translateWithCache({
-      texts: req.texts || [],
-      namespace,
-      useCache: req.useCache !== false,
-      fetcher: (missedTexts) =>
-        handleGeminiRaw({
-          texts: missedTexts,
-          apiKey: req.apiKey,
-          model,
-          style,
-          customPrompt
+  const tabUrl = sender.tab && sender.tab.url;
+  const frameUrl = sender.url;
+  const checkAccess = (currentSettings) => {
+    const blockedList = ST.parseSiteList(currentSettings.blockedSites);
+    const hosts = [ST.hostnameOf(tabUrl), ST.hostnameOf(frameUrl)];
+    if (hosts.some((h) => ST.isHostBlocked(h, blockedList))) {
+      throw new ApiError("BLOCKED", "このサイトは「外部APIに送信しないサイト」に登録されているため送信しませんでした。", { fatal: true });
+    }
+    if (!ST.hasConsent(currentSettings, engine)) {
+      throw new ApiError("CONSENT", `${label} への送信に同意していないため送信しませんでした。`, { fatal: true });
+    }
+    const key = ST.apiKeyFor(currentSettings, engine);
+    if (!key) throw new ApiError("NO_KEY", `${label} の APIキーが設定されていません。`, { fatal: true });
+    return key;
+  };
+  checkAccess(settings);
+
+  let model = "";
+  let style = "standard";
+  let customPrompt = "";
+  let namespace;
+  if (engine === "gemini") {
+    model = ST.isValidModel(options.model) ? String(options.model).trim() : settings.geminiModel;
+    style = Object.prototype.hasOwnProperty.call(C.STYLES, options.style) ? options.style : "standard";
+    customPrompt = typeof options.customPrompt === "string" ? options.customPrompt.trim().slice(0, C.LIMITS.maxCustomPromptChars) : "";
+    namespace = ["gemini", "p" + C.PROMPT_VERSION, model, style, format, customPrompt].join("|");
+  } else {
+    namespace = ["deepl", "v2", "JA", format].join("|");
+  }
+
+  const useCache = options.useCache !== false;
+  const incognito = Boolean(sender.tab && sender.tab.incognito);
+  const isAuto = Boolean(options.auto);
+  const runId = typeof options.runId === "string" ? options.runId : "";
+  const tabId = sender.tab && typeof sender.tab.id === "number" ? sender.tab.id : null;
+
+  // 各外部リクエストの送信直前に同意・除外サイト・APIキー・上限を再確認し、その試行分の文字数を予約・記録する
+  const makeAttemptGate = async (attemptChars) => {
+    const latest = await ST.load();
+    const apiKey = checkAccess(latest);
+    const release = await SJT_USAGE.reserve(attemptChars, latest.dailyCharLimit);
+    if (isAuto) {
+      try {
+        SJT_USAGE.consumeAuto(tabId, runId, attemptChars);
+      } catch (err) {
+        release();
+        throw err;
+      }
+    }
+    let finished = false;
+    return {
+      apiKey,
+      async onSent({ apiCalls = 1, usage = null, billedChars = 0 } = {}) {
+        if (finished) return;
+        finished = true;
+        try {
+          await SJT_USAGE.record({ engine, chars: attemptChars, apiCalls, usage, billedChars });
+        } finally {
+          release();
+        }
+      },
+      onAbort() {
+        if (finished) return;
+        finished = true;
+        release();
+      }
+    };
+  };
+
+  return translateWithCache({
+    texts,
+    namespace,
+    readCache: useCache,
+    writeCache: useCache && !incognito, // シークレットウィンドウの翻訳はディスクに残さない
+    accept: format === "markup" ? markupTagsMatch : undefined,
+    fetcher: (missed) =>
+      engine === "gemini"
+        ? SJT_GEMINI.translate({
+            texts: missed,
+            format,
+            model,
+            style,
+            customPrompt,
+            apiKey: ST.apiKeyFor(settings, "gemini"),
+            beforeAttempt: makeAttemptGate
+          })
+        : SJT_DEEPL.translate({
+            texts: missed,
+            format,
+            apiKey: ST.apiKeyFor(settings, "deepl"),
+            beforeAttempt: makeAttemptGate
+          })
+  });
+}
+
+async function handleClearCache() {
+  await SJT_CACHE.clear();
+  await chrome.storage.local.remove(C.CACHE.legacyStorageKeys);
+  return {};
+}
+
+async function handleGetUsage() {
+  const usage = await SJT_USAGE.snapshot();
+  let cache = null;
+  try {
+    cache = await SJT_CACHE.stats();
+  } catch {
+    cache = null;
+  }
+  return { usage, cache };
+}
+
+function isFromOwnContentScript(sender) {
+  return sender.id === chrome.runtime.id && Boolean(sender.tab);
+}
+
+function isFromOwnExtensionPage(sender) {
+  return sender.id === chrome.runtime.id && String(sender.url || "").startsWith(chrome.runtime.getURL(""));
+}
+
+chrome.tabs?.onRemoved?.addListener?.((tabId) => SJT_USAGE.resetAuto(tabId));
+
+const HANDLERS = {
+  TRANSLATE_BATCH: { allow: isFromOwnContentScript, run: handleTranslateBatch },
+  CLEAR_CACHE: { allow: isFromOwnExtensionPage, run: handleClearCache },
+  GET_USAGE: { allow: isFromOwnExtensionPage, run: handleGetUsage }
+};
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  const handler = msg && typeof msg.type === "string" ? HANDLERS[msg.type] : null;
+  if (!handler) return false;
+  if (!handler.allow(sender)) {
+    sendResponse({ ok: false, code: "FORBIDDEN", error: "許可されていない送信元です。" });
+    return false;
+  }
+  Promise.resolve()
+    .then(() => handler.run(msg, sender))
+    .then(
+      (result) => sendResponse({ ok: true, ...result }),
+      (err) =>
+        sendResponse({
+          ok: false,
+          code: (err && err.code) || "ERROR",
+          fatal: Boolean(err && err.fatal),
+          error: String((err && err.message) || err)
         })
-    })
-      .then((res) => sendResponse({ ok: true, ...res }))
-      .catch((err) => sendResponse({ ok: false, error: err.message }));
-    return true;
-  }
-
-  if (req.type === "DEEPL_TRANSLATE") {
-    translateWithCache({
-      texts: req.texts || [],
-      namespace: "deepl|JA",
-      useCache: req.useCache !== false,
-      fetcher: (missedTexts) =>
-        handleDeepLRaw({
-          texts: missedTexts,
-          apiKey: req.apiKey
-        })
-    })
-      .then((res) => sendResponse({ ok: true, ...res }))
-      .catch((err) => sendResponse({ ok: false, error: err.message }));
-    return true;
-  }
-
-  if (req.type === "CLEAR_CACHE") {
-    clearTranslationCache()
-      .then(() => sendResponse({ ok: true }))
-      .catch((err) => sendResponse({ ok: false, error: err.message }));
-    return true;
-  }
+    );
+  return true;
 });
-// === EOF background.js ===
+
+// --- キーボードショートカット（翻訳 ⇔ 原文に戻す）---
+
+function setBadge(tabId, text, title) {
+  chrome.action.setBadgeText({ tabId, text }).catch(() => {});
+  if (text === "!") chrome.action.setBadgeBackgroundColor({ tabId, color: "#d93025" }).catch(() => {});
+  else chrome.action.setBadgeBackgroundColor({ tabId, color: "#1a73e8" }).catch(() => {});
+  chrome.action.setTitle({ tabId, title: title || "Simple JP Translator" }).catch(() => {});
+}
+
+const ACTIVE_STATES = new Set(["translating", "translated", "partial", "paused"]);
+const togglingTabs = new Set();
+
+async function toggleTranslation(tabId) {
+  if (togglingTabs.has(tabId)) return;
+  togglingTabs.add(tabId);
+  try {
+    const status = await SJT_FLOW.getStatus(tabId);
+    if (status && ACTIVE_STATES.has(status.state)) {
+      const res = await SJT_FLOW.restore(tabId);
+      if (res && res.ok === false) setBadge(tabId, "!", "原文に戻せませんでした: " + res.error);
+      else setBadge(tabId, "");
+      return;
+    }
+    setBadge(tabId, "…", "翻訳しています…");
+    try {
+      const prep = await SJT_FLOW.prepare(tabId);
+      const result = await SJT_FLOW.translate(tabId, prep.frameIds, prep.session);
+      if (result.ok && result.empty) setBadge(tabId, "", "翻訳対象の文章が見つかりませんでした");
+      else if (result.ok) setBadge(tabId, "", `翻訳しました（${result.usedEngine} / ${result.count}箇所）`);
+      else setBadge(tabId, "!", "翻訳できませんでした: " + result.error);
+    } catch (err) {
+      const message =
+        err && err.code === "CONSENT_REQUIRED"
+          ? "外部APIへの送信に同意が必要です。拡張機能のアイコンからポップアップを開いて翻訳してください。"
+          : String((err && err.message) || err);
+      setBadge(tabId, "!", "翻訳できませんでした: " + message);
+    }
+  } finally {
+    togglingTabs.delete(tabId);
+  }
+}
+
+chrome.commands.onCommand.addListener((command, tab) => {
+  if (command !== "toggle-translation" || !tab || typeof tab.id !== "number") return;
+  toggleTranslation(tab.id).catch((err) => setBadge(tab.id, "!", String((err && err.message) || err)));
+});

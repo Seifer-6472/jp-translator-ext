@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Basic fixture</title>
+<style>
+  body { font-family: sans-serif; width: 900px; }
+  .row { display: flex; gap: 8px; }
+  .modal { display: none; }
+  .modal.open { display: block; }
+  .spin { width: 10px; height: 10px; background: #ccc; }
+  .spin.on { background: #333; }
+</style>
+</head>
+<body>
+<header><nav id="nav"><a href="#" id="nav-home">Home</a> <a href="#" id="nav-about">About us</a></nav></header>
+<main>
+<h1 id="title">Welcome to the test page</h1>
+<p id="p-plain">This is a simple paragraph of text.</p>
+<p id="p-inline">Click <a href="#" id="p-link">this link</a> to download the <b id="p-b">latest</b> version.</p>
+<p id="p-code">Run <code id="code1">npm install</code> to install dependencies.</p>
+<p id="p-reorder">Click <b id="ro-b">Save</b> in the <a href="#" id="ro-a">menu</a>.</p>
+<ul id="list"><li id="li-outer">Fruits and vegetables<ul><li id="li-inner">Apples are tasty</li></ul></li></ul>
+<div id="cookie">We use cookies to improve your experience. <button id="cookie-btn" type="button">Accept all</button></div>
+<div class="row" id="flexrow">Flexible text in a row<span id="flex-span">Second item text</span></div>
+<details id="det"><summary id="sum">Show more details</summary><p id="det-p">Hidden details paragraph text</p></details>
+<label id="lbl"><input type="checkbox" id="chk"> Remember my choice</label>
+<form id="form1" action="/submit" onsubmit="return false">
+  <select name="fruit" id="sel"><option>Apple pie</option><option>Banana bread</option></select>
+  <input type="text" name="q" id="q" placeholder="Search the documentation">
+  <input type="submit" name="action" value="Save changes" id="submit-named">
+  <input type="submit" value="Send message" id="submit-plain">
+  <input type="button" value="Open dialog" id="btn-input">
+</form>
+<div contenteditable="true" id="editor"><p id="editor-p">Draft email to my boss</p></div>
+<p translate="no" id="notr">Brand Name Product</p>
+<p class="notranslate" id="notr2">Another brand name</p>
+<svg width="200" height="40" id="svg"><text x="5" y="20" id="svg-text">Chart label text</text></svg>
+<p id="hidden-p" hidden>Hidden paragraph text</p>
+<p id="react-like"></p>
+<p id="hex">defaced</p>
+<p id="ru">Привет, как дела?</p>
+<p id="ja">これは日本語の文章です。</p>
+<p id="dropme">This sentence DROPME should fail</p>
+<p id="breaktags">Read the <a href="#" id="bt-a">BREAKTAGS guide</a> carefully now.</p>
+<div class="spin" id="spin"></div>
+<div class="modal" id="modal"><p id="modal-p">Modal dialog content appears</p></div>
+</main>
+<my-widget id="widget"></my-widget>
+<script>
+  customElements.define("my-widget", class extends HTMLElement {
+    constructor() {
+      super();
+      const root = this.attachShadow({ mode: "open" });
+      root.innerHTML = "<p id='shadow-p'>Shadow DOM paragraph text</p>";
+    }
+  });
+  const p = document.getElementById("react-like");
+  p.append("You have ", "3", " new messages");
+</script>
+</body>
+</html>

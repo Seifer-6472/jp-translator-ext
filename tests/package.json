@@ -1,0 +1,11 @@
+{
+  "name": "simple-jp-translator-tests",
+  "private": true,
+  "description": "E2E tests for Simple JP Translator (loads the extension into real Chrome with mocked Gemini/DeepL APIs)",
+  "scripts": {
+    "test:e2e": "node e2e/run.js"
+  },
+  "devDependencies": {
+    "puppeteer-core": "^24.43.1"
+  }
+}
