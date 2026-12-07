@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <style>
+    body {
+      width: 300px;
+      max-width: 100%;
+      padding: 14px;
+      font-family: system-ui, sans-serif;
+      font-size: 13px;
+      color: #222;
+      margin: 0;
+      box-sizing: border-box;
+    }
+    h1 { font-size: 15px; margin: 0 0 10px; }
+    label { display: block; margin: 9px 0 4px; font-weight: 600; }
+    select, input[type="text"], input[type="password"], input[list], button {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 8px;
+      border-radius: 6px;
+      font-size: 13px;
+    }
+    select, input[type="text"], input[type="password"], input[list] {
+      border: 1px solid #ccc;
+    }
+    .group { margin-top: 8px; padding-top: 4px; border-top: 1px solid #eee; }
+    .hidden { display: none; }
+    .hint { font-size: 11px; color: #666; margin-top: 3px; line-height: 1.4; }
+    .check-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin: 6px 0;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .check-row input[type="checkbox"] {
+      width: auto;
+      margin: 0;
+    }
+    .actions { display: flex; gap: 8px; margin-top: 12px; }
+    button { border: none; cursor: pointer; font-weight: 600; }
+    #translateBtn { background: #1a73e8; color: #fff; }
+    #restoreBtn { background: #e8eaed; color: #333; }
+    .sub-actions { margin-top: 8px; text-align: right; }
+    #clearCacheBtn {
+      width: auto;
+      padding: 4px 8px;
+      font-size: 11px;
+      font-weight: 500;
+      background: transparent;
+      color: #5f6368;
+      text-decoration: underline;
+    }
+    #status {
+      margin-top: 8px;
+      font-size: 12px;
+      color: #444;
+      min-height: 18px;
+      line-height: 1.45;
+      word-break: break-word;
+      white-space: pre-line;
+    }
+  </style>
+</head>
+<body>
+  <h1>日本語ページ翻訳 v2.0</h1>
+
+  <label for="displayMode">表示モード</label>
+  <select id="displayMode">
+    <option value="bilingual">対訳モード（原文の下に日本語を表示）</option>
+    <option value="replace">置換モード（本文を日本語に置き換え）</option>
+  </select>
+
+  <label for="engine">翻訳エンジン</label>
+  <select id="engine">
+    <option value="auto">自動（内蔵AI → Gemini → DeepL）</option>
+    <option value="builtin">Chrome内蔵AI（キー不要）</option>
+    <option value="gemini">Gemini API</option>
+    <option value="deepl">DeepL API</option>
+  </select>
+
+  <div id="builtinGroup" class="group">
+    <label for="sourceLang">元の言語（内蔵AI用）</label>
+    <select id="sourceLang">
+      <option value="auto">自動判別（ページ設定）</option>
+      <option value="en">英語</option>
+      <option value="zh">中国語</option>
+      <option value="ko">韓国語</option>
+      <option value="fr">フランス語</option>
+      <option value="de">ドイツ語</option>
+    </select>
+  </div>
+
+  <div id="geminiGroup" class="group">
+    <label for="geminiStyle">翻訳スタイル</label>
+    <select id="geminiStyle">
+      <option value="standard">標準（自然な日本語）</option>
+      <option value="tech">IT技術文書（専門用語は英語維持）</option>
+      <option value="polite">です・ます調（丁寧・ビジネス向け）</option>
+      <option value="casual">カジュアル（ブログ・SNS向け）</option>
+      <option value="literal">原文重視（意訳控えめ）</option>
+    </select>
+
+    <label for="geminiCustomPrompt">追加指示（任意）</label>
+    <input id="geminiCustomPrompt" type="text" placeholder="例: Rust用語は英語のまま / 箇条書きは簡潔に" />
+
+    <label for="geminiApiKey">Gemini APIキー</label>
+    <input id="geminiApiKey" type="password" placeholder="AIza..." />
+
+    <label for="geminiModel">Geminiモデル</label>
+    <input id="geminiModel" list="geminiModels" placeholder="gemini-3.5-flash-lite" />
+    <datalist id="geminiModels">
+      <option value="gemini-3.5-flash-lite"></option>
+      <option value="gemini-3.8-flash"></option>
+      <option value="gemini-3.6-flash"></option>
+      <option value="gemini-3.1-flash-lite"></option>
+    </datalist>
+    <div class="hint">思考モードは自動オフで最適化されます。通常は 3.5-flash-lite が最安・最速です。</div>
+  </div>
+
+  <div id="deeplGroup" class="group">
+    <label for="deeplApiKey">DeepL APIキー</label>
+    <input id="deeplApiKey" type="password" placeholder="xxxx-xxxx:fx" />
+  </div>
+
+  <div class="group">
+    <label class="check-row">
+      <input id="autoWatch" type="checkbox" checked />
+      <span>モーダル・ドロップダウンを自動で追加翻訳</span>
+    </label>
+    <label class="check-row">
+      <input id="useCache" type="checkbox" checked />
+      <span>翻訳キャッシュを使う（トークン節約）</span>
+    </label>
+  </div>
+
+  <div class="actions">
+    <button id="translateBtn">翻訳する</button>
+    <button id="restoreBtn">原文に戻す</button>
+  </div>
+
+  <div class="sub-actions">
+    <button id="clearCacheBtn" type="button">翻訳キャッシュをクリア</button>
+  </div>
+
+  <div id="status"></div>
+  <script src="popup.js"></script>
+</body>
+</html>

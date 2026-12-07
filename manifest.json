@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "Simple JP Translator",
+  "version": "2.4.0",
+  "description": "Webページを高速・低コストに日本語翻訳します（内蔵AI / Gemini API / DeepL対応・動的モーダル対応）",
+  "permissions": ["activeTab", "storage"],
+  "host_permissions": [
+    "https://api-free.deepl.com/*",
+    "https://api.deepl.com/*",
+    "https://generativelanguage.googleapis.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
