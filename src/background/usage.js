@@ -1,4 +1,5 @@
 // 外部 API の利用量（日次・月次）の記録と、1 日の上限文字数による送信停止
+// Chrome内蔵AI（端末内）の処理量は localChars に別に数え、外部 API の上限には含めない
 (function (global) {
   "use strict";
   if (global.SJT_USAGE) return;
@@ -26,7 +27,8 @@
       geminiInputTokens: 0,
       geminiOutputTokens: 0,
       geminiThoughtTokens: 0,
-      deeplBilledChars: 0
+      deeplBilledChars: 0,
+      localChars: 0
     };
   }
 
@@ -59,7 +61,7 @@
         if (stats.today.chars + reservedChars + chars > dailyLimit) {
           throw new ApiError(
             "BUDGET",
-            `本日の外部API送信の上限（${dailyLimit.toLocaleString("ja-JP")}文字）に達したため送信を止めました。上限はポップアップの詳細設定で変更できます。`,
+            `本日の外部API送信の上限（${dailyLimit.toLocaleString("ja-JP")}文字）に達したため送信を止めました。上限は設定ページで変更できます。`,
             { fatal: true }
           );
         }
@@ -125,9 +127,22 @@
     return writeQueue;
   }
 
+  // Chrome内蔵AI で処理した文字数（送信していないので上限の判定には使わない）
+  function recordLocal(chars) {
+    if (!(chars > 0)) return writeQueue;
+    writeQueue = writeQueue
+      .then(async () => {
+        const stats = await read();
+        for (const t of [stats.today, stats.thisMonth]) t.localChars = (Number(t.localChars) || 0) + chars;
+        await chrome.storage.local.set({ [STORAGE_KEY]: stats });
+      })
+      .catch((err) => console.warn("[SJT] usage record failed:", err));
+    return writeQueue;
+  }
+
   async function snapshot() {
     return read();
   }
 
-  global.SJT_USAGE = Object.freeze({ reserve, consumeAuto, resetAuto, record, snapshot });
+  global.SJT_USAGE = Object.freeze({ reserve, consumeAuto, resetAuto, record, recordLocal, snapshot });
 })(globalThis);

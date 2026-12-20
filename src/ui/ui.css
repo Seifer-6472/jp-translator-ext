@@ -1,0 +1,134 @@
+/* ポップアップと設定ページの共通スタイル（色はライト/ダークの両方で読めるようにトークンで定義する） */
+:root {
+  color-scheme: light dark;
+  --fg: #202124;
+  --muted: #5f6368;
+  --bg: #ffffff;
+  --line: #dadce0;
+  --soft: #f1f3f4;
+  --accent: #1a73e8;
+  --accent-fg: #ffffff;
+  --danger: #c5221f;
+  --ok: #188038;
+  --ok-bg: #e6f4ea;
+  --info-bg: #e8f0fe;
+  --warn-bg: #fef7e0;
+  --warn-line: #f9ab00;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --fg: #e8eaed;
+    --muted: #9aa0a6;
+    --bg: #202124;
+    --line: #5f6368;
+    --soft: #303134;
+    --accent: #8ab4f8;
+    --accent-fg: #202124;
+    --danger: #f28b82;
+    --ok: #81c995;
+    --ok-bg: #1e3a2a;
+    --info-bg: #1f2a3d;
+    --warn-bg: #3c3220;
+    --warn-line: #fdd663;
+  }
+}
+
+body {
+  margin: 0;
+  box-sizing: border-box;
+  font-family: system-ui, sans-serif;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--fg);
+  background: var(--bg);
+}
+h1 { font-size: 15px; margin: 0 0 10px; display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+h1 small { font-size: 11px; font-weight: normal; color: var(--muted); }
+fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+label.field, .field-label { display: block; margin: 10px 0 4px; font-weight: 600; }
+select, input[type="text"], input[type="password"], input[type="number"], input[list], textarea, button {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 7px 8px;
+  border-radius: 6px;
+  font: inherit;
+  color: var(--fg);
+  background: var(--bg);
+}
+select, input[type="text"], input[type="password"], input[type="number"], input[list], textarea {
+  border: 1px solid var(--line);
+}
+textarea { resize: vertical; min-height: 56px; }
+[aria-invalid="true"] { border-color: var(--danger) !important; }
+.hidden { display: none !important; }
+.hint { font-size: 11px; color: var(--muted); margin-top: 3px; line-height: 1.5; }
+.error-text { font-size: 11px; color: var(--danger); margin-top: 3px; }
+.check-row { display: flex; align-items: flex-start; gap: 6px; margin: 8px 0; font-weight: 500; cursor: pointer; }
+.check-row input[type="checkbox"] { width: auto; margin: 2px 0 0; flex: none; }
+.actions { display: flex; gap: 8px; margin-top: 12px; }
+.actions > button { flex: 1 1 0; min-width: 0; }
+button { border: none; cursor: pointer; font-weight: 600; }
+button:disabled { opacity: 0.55; cursor: default; }
+button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus-visible, a:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.primary { background: var(--accent); color: var(--accent-fg); }
+.secondary { background: var(--soft); color: var(--fg); }
+.inline-button { width: auto; padding: 5px 10px; font-size: 12px; }
+.link-button {
+  width: auto;
+  padding: 3px 4px;
+  font-size: 11px;
+  font-weight: 500;
+  background: transparent;
+  color: var(--muted);
+  text-decoration: underline;
+}
+a { color: var(--accent); }
+.row { display: flex; gap: 6px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.stats { font-size: 11px; color: var(--muted); line-height: 1.55; white-space: pre-line; margin-top: 4px; }
+
+/* 状態表示（role="status"） */
+.status {
+  margin-top: 10px;
+  font-size: 12px;
+  min-height: 18px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+.status.error { color: var(--danger); }
+
+/* 環境カード */
+.card {
+  margin-top: 10px;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--soft);
+  line-height: 1.5;
+}
+.card[data-tone="ok"] { background: var(--ok-bg); border-color: color-mix(in srgb, var(--ok) 45%, transparent); }
+.card[data-tone="download"], .card[data-tone="info"] { background: var(--info-bg); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+.card[data-tone="warn"] { background: var(--warn-bg); border-color: var(--warn-line); }
+.card-title { font-weight: 700; display: flex; gap: 6px; align-items: baseline; }
+.card-title .dot { flex: none; width: 1.2em; text-align: center; }
+.card-lines { margin: 4px 0 0; padding: 0; list-style: none; font-size: 12px; }
+.card-lines li { margin: 2px 0; }
+.card-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.progress-row { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+.progress-row progress { flex: 1 1 auto; height: 10px; }
+.progress-row .pct { font-variant-numeric: tabular-nums; min-width: 3.2em; text-align: end; font-size: 12px; }
+
+/* 同意パネル */
+.consent {
+  margin-top: 10px;
+  padding: 10px;
+  border: 1px solid var(--warn-line);
+  border-radius: 8px;
+  background: var(--warn-bg);
+  line-height: 1.5;
+}
+.consent h2 { font-size: 13px; margin: 0 0 6px; }
+.consent ul { margin: 4px 0 8px; padding-left: 18px; }

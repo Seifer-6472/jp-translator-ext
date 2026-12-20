@@ -9,10 +9,14 @@ const http = require("http");
 const puppeteer = require("puppeteer-core");
 const REPO = path.resolve(process.env.SJT_REPO || path.join(__dirname, "..", ".."));
 const CHROME = process.env.SJT_CHROME || defaultChromePath();
+// 追加の Chrome 起動オプション（CI の Linux で --no-sandbox が必要な場合など。空白区切り）
+const EXTRA_CHROME_ARGS = (process.env.SJT_CHROME_ARGS || "").split(/\s+/).filter(Boolean);
 // テスト用の拡張機能のコピーはリポジトリの外（OS の一時フォルダ）に作る
 const OUT_DIR = path.resolve(process.env.SJT_OUT_DIR || path.join(os.tmpdir(), "sjt-e2e"));
 const EXT_DIR = path.join(OUT_DIR, "ext-test");
 const FIXTURES = path.join(__dirname, "fixtures");
+// リポジトリの manifest.json（テスト用に書き換える前のもの）
+const REPO_MANIFEST = JSON.parse(fs.readFileSync(path.join(REPO, "manifest.json"), "utf8"));
 const ONLY = process.argv.slice(2);
 
 const KANA = "あいうえおかきくけこさしすせそたちつてとなにぬねのは";
@@ -192,7 +196,7 @@ function defaultChromePath() {
 }
 
 // 拡張機能に含めないもの（ドキュメント、テスト、依存パッケージ）
-const SKIP_DIRS = new Set(["tests", "node_modules", "review", "readme"]);
+const SKIP_DIRS = new Set(["tests", "node_modules", "review", "readme", "docs", "notes", "scripts", "dist"]);
 
 function copyDir(src, dst) {
   fs.mkdirSync(dst, { recursive: true });
@@ -218,7 +222,8 @@ function buildExtension(port) {
     .replace("autoCharsPerRun: 150000", "autoCharsPerRun: 4000");
   fs.writeFileSync(cfgPath, cfg);
   const manifest = JSON.parse(fs.readFileSync(path.join(EXT_DIR, "manifest.json"), "utf8"));
-  manifest.host_permissions.push("http://127.0.0.1/*");
+  // テスト用のモックサーバー（127.0.0.1）への通信は常に許可しておく（本番は optional_host_permissions で同意時に要求する）
+  manifest.host_permissions = [...(manifest.host_permissions || []), "http://127.0.0.1/*"];
   fs.writeFileSync(path.join(EXT_DIR, "manifest.json"), JSON.stringify(manifest, null, 2));
 }
 
@@ -228,6 +233,8 @@ const results = [];
 let current = null;
 function check(cond, label, detail) {
   current.checks.push({ ok: Boolean(cond), label, detail: cond ? undefined : detail });
+  // SJT_VERBOSE=1 で成功した確認の値も表示する（確認が空振りしていないかを見るため）
+  if (process.env.SJT_VERBOSE && cond) console.log(`   ✓ ${current.name}: ${label}`, detail !== undefined ? JSON.stringify(detail).slice(0, 400) : "");
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const hasLatin = (s) => /[A-Za-z]/.test(s);
@@ -244,7 +251,7 @@ async function main() {
     headless: true,
     pipe: true,
     enableExtensions: [EXT_DIR],
-    args: ["--no-first-run", "--no-default-browser-check", "--window-size=1000,800"],
+    args: ["--no-first-run", "--no-default-browser-check", "--window-size=1000,800", ...EXTRA_CHROME_ARGS],
     defaultViewport: { width: 1000, height: 800 }
   });
   const swTarget = await browser.waitForTarget((t) => t.type() === "service_worker", { timeout: 10000 });
@@ -310,6 +317,149 @@ async function main() {
       styles: document.querySelectorAll("#sjt-bilingual-style").length
     }));
   const text = (page, sel) => page.$eval(sel, (el) => el.textContent);
+
+
+  // --- v3.1: Chrome内蔵AI のスタブ（内蔵AI は service worker で動かす: ADR-01）---
+  // opts: { translator: "available" | "downloadable" | "unavailable" | "none", prompt: 同上,
+  //         translatorFails, promptFails, quotaOver: この件数を超える入力で QuotaExceededError }
+  const installAiStubs = (opts = {}) =>
+    sw((opts) => {
+      if (!globalThis.__sjtSavedAi) {
+        globalThis.__sjtSavedAi = {
+          Translator: globalThis.Translator,
+          LanguageModel: globalThis.LanguageModel,
+          LanguageDetector: globalThis.LanguageDetector
+        };
+      }
+      const KANA = "あいうえおかきくけこさしすせそたちつてとなにぬねのは";
+      const kana = (s) => s.replace(/[A-Za-z]/g, (c) => KANA[c.toLowerCase().charCodeAt(0) - 97]);
+      const kanaMarkup = (s) =>
+        s
+          .split(/(<[^>]*>|&[a-z#0-9]+;)/i)
+          .map((part, i) => (i % 2 ? part : kana(part)))
+          .join("");
+      const CANNED = { "Click <t0>Save</t0> in the <t1>menu</t1>.": "<t1>めにゅう</t1>の<t0>ほぞん</t0>をくりっく。" };
+      const log = (globalThis.__sjtAiLog = {
+        trCreate: 0,
+        trTranslate: 0,
+        lmCreate: [],
+        lmClone: 0,
+        lmDestroy: 0,
+        lmPrompts: 0,
+        lmQuota: 0,
+        lmConstraint: 0,
+        lmItems: [],
+        lmTexts: []
+      });
+      globalThis.__sjtTrState = opts.translator || "available";
+      if (opts.translator === "none") {
+        globalThis.Translator = undefined;
+      } else {
+        globalThis.Translator = {
+          availability: async () => globalThis.__sjtTrState,
+          create: async () => {
+            log.trCreate++;
+            if (globalThis.__sjtTrState !== "available") throw new DOMException("Requires a user gesture", "NotAllowedError");
+            return {
+              translate: async (text) => {
+                log.trTranslate++;
+                if (opts.translatorFails) throw new DOMException("stub failure", "UnknownError");
+                return kana(text);
+              },
+              destroy() {}
+            };
+          }
+        };
+      }
+      if (!opts.prompt || opts.prompt === "none") {
+        globalThis.LanguageModel = undefined;
+      } else {
+        globalThis.LanguageModel = {
+          availability: async () => opts.prompt,
+          create: async (o) => {
+            log.lmCreate.push({
+              system: (o.initialPrompts && o.initialPrompts[0] && o.initialPrompts[0].content) || "",
+              temperature: o.temperature,
+              topK: o.topK
+            });
+            return {
+              clone: async () => {
+                log.lmClone++;
+                let destroyed = false;
+                return {
+                  prompt: async (input, popts) => {
+                    log.lmPrompts++;
+                    if (popts && popts.responseConstraint) log.lmConstraint++;
+                    if (opts.promptFails) throw new DOMException("stub failure", "UnknownError");
+                    const items = JSON.parse(input);
+                    log.lmItems.push(items.length);
+                    for (const it of items) log.lmTexts.push(it.t);
+                    if (opts.quotaOver && items.length > opts.quotaOver) {
+                      log.lmQuota++;
+                      throw new DOMException("input too large", "QuotaExceededError");
+                    }
+                    return JSON.stringify(
+                      items.map(({ i, t }) => ({ i, t: t.includes("BREAKTAGS") ? "ごみ".repeat(400) : CANNED[t] || kanaMarkup(t) }))
+                    );
+                  },
+                  destroy() {
+                    if (!destroyed) {
+                      destroyed = true;
+                      log.lmDestroy++;
+                    }
+                  }
+                };
+              },
+              destroy() {}
+            };
+          }
+        };
+      }
+      globalThis.LanguageDetector = undefined;
+      SJT_PROVIDERS.disposeAll();
+    }, opts);
+  const restoreAiStubs = () =>
+    sw(() => {
+      const saved = globalThis.__sjtSavedAi;
+      if (saved) {
+        globalThis.Translator = saved.Translator;
+        globalThis.LanguageModel = saved.LanguageModel;
+        globalThis.LanguageDetector = saved.LanguageDetector;
+        delete globalThis.__sjtSavedAi;
+      }
+      SJT_PROVIDERS.disposeAll();
+    });
+  const aiLog = () => sw(() => globalThis.__sjtAiLog);
+  const tabIdOf = (url) => sw(async (u) => (await chrome.tabs.query({})).find((t) => t.url === u).id, url);
+  const extensionId = () => new URL(swTarget.url()).host;
+
+  // ポップアップを「対象タブで開いた状態」にする（tabs.query を対象タブに向ける）。init は追加の初期化スクリプト
+  async function openPopupFor(tabId, url, init = null) {
+    const p = await browser.newPage();
+    await p.evaluateOnNewDocument(
+      (tid, turl) => {
+        if (globalThis.chrome?.tabs) {
+          chrome.tabs.query = async () => [{ id: tid, url: turl }];
+        } else {
+          let _chrome;
+          Object.defineProperty(globalThis, "chrome", {
+            configurable: true,
+            get: () => _chrome,
+            set: (val) => {
+              _chrome = val;
+              if (val && val.tabs) val.tabs.query = async () => [{ id: tid, url: turl }];
+            }
+          });
+        }
+      },
+      tabId,
+      url
+    );
+    if (init) await p.evaluateOnNewDocument(init);
+    await p.goto(`chrome-extension://${extensionId()}/popup.html`);
+    await p.waitForFunction(() => !document.getElementById("settingsForm").disabled, { timeout: 4000 });
+    return p;
+  }
 
   const tests = {
     async replaceGemini() {
@@ -898,7 +1048,8 @@ async function main() {
 
     async autoEngine() {
       const page = await openPage("basic");
-      const avail = await page.evaluate(async () => {
+      // Chrome内蔵AI は service worker で実行する（ADR-01）ので、可否も service worker で確かめる
+      const avail = await sw(async () => {
         if (typeof Translator === "undefined") return "no-api";
         try {
           return await Translator.availability({ sourceLanguage: "en", targetLanguage: "ja" });
@@ -920,28 +1071,38 @@ async function main() {
       }
       await flow("restore", page.url());
 
-      // 内蔵AI の生成が失敗する場合（モデル未取得でユーザー操作が必要など）を isolated world で再現する
-      const client = await page.createCDPSession();
-      const contexts = [];
-      client.on("Runtime.executionContextCreated", (e) => contexts.push(e.context));
-      await client.send("Runtime.enable");
-      const tabId = await sw(async (url) => (await chrome.tabs.query({})).find((t) => t.url === url).id, page.url());
+      // 内蔵AI の生成が失敗する場合（モデル未取得でユーザー操作が必要など）を service worker で再現する
       const runWithBrokenBuiltin = async () => {
-        const prep = await sw(async (id) => {
-          try {
-            return await SJT_FLOW.prepare(id);
-          } catch (e) {
-            return { error: e.message, code: e.code, engine: e.engine };
-          }
-        }, tabId);
-        if (prep.error) return prep;
-        const ctx = contexts.filter((c) => c.auxData && c.auxData.type === "isolated" && /Simple JP/.test(c.name)).pop();
-        await client.send("Runtime.evaluate", {
-          contextId: ctx.id,
-          expression:
-            "globalThis.Translator = { availability: async () => 'downloadable', create: async () => { throw new DOMException('Requires a user gesture', 'NotAllowedError'); } }; 1"
+        await sw(() => {
+          globalThis.__sjtSavedAi = globalThis.__sjtSavedAi || {
+            Translator: globalThis.Translator,
+            LanguageModel: globalThis.LanguageModel,
+            LanguageDetector: globalThis.LanguageDetector
+          };
+          globalThis.Translator = {
+            availability: async () => "available",
+            create: async () => {
+              throw new DOMException("Requires a user gesture", "NotAllowedError");
+            }
+          };
+          globalThis.LanguageModel = undefined;
+          globalThis.LanguageDetector = undefined;
+          SJT_PROVIDERS.disposeAll();
         });
-        return sw((id, p) => SJT_FLOW.translate(id, p.frameIds, p.session), tabId, prep);
+        try {
+          return await flow("translate", page.url());
+        } finally {
+          await sw(() => {
+            const saved = globalThis.__sjtSavedAi;
+            if (saved) {
+              globalThis.Translator = saved.Translator;
+              globalThis.LanguageModel = saved.LanguageModel;
+              globalThis.LanguageDetector = saved.LanguageDetector;
+              delete globalThis.__sjtSavedAi;
+            }
+            SJT_PROVIDERS.disposeAll();
+          });
+        }
       };
       mock.log = [];
       const r3 = await runWithBrokenBuiltin();
@@ -1046,8 +1207,8 @@ async function main() {
     },
 
     async popup() {
-      await setSettings({ geminiApiKey: "k1" });
-      const extId = new URL(swTarget.url()).host;
+      await setSettings({ geminiApiKey: "k1", deeplApiKey: "" });
+      const extId = extensionId();
       const page = await browser.newPage();
       await page.goto(`chrome-extension://${extId}/popup.html`);
       await page.waitForFunction(() => !document.getElementById("settingsForm").disabled, { timeout: 4000 });
@@ -1055,38 +1216,36 @@ async function main() {
         title: document.title,
         version: document.getElementById("version").textContent,
         engines: Array.from(document.getElementById("engine").options).map((o) => o.value),
-        styles: document.getElementById("geminiStyle").options.length,
+        modes: Array.from(document.getElementById("displayMode").options).map((o) => o.value),
         role: document.getElementById("status").getAttribute("role"),
         live: document.getElementById("status").getAttribute("aria-live"),
-        key: document.getElementById("geminiApiKey").value,
-        hint: document.getElementById("geminiModelHint").textContent
+        keyField: Boolean(document.getElementById("geminiApiKey")),
+        toggleDisabled: document.getElementById("toggleBilingualBtn").disabled
       }));
-      check(info.title && info.version === "v3.0.1", "title + manifest version (B-17)", info);
-      check(info.engines.join(",") === "auto,builtin,gemini,deepl" && info.styles === 5, "options built from config (D-03)", info);
+      check(info.title && info.version === "v" + REPO_MANIFEST.version, "title + manifest version (B-17)", info);
+      check(
+        info.engines.join(",") === "auto,builtin,gemini,deepl" && info.modes.join(",") === "bilingual,replace",
+        "popup quick selects built from config (D-03)",
+        info
+      );
       check(info.role === "status" && info.live === "polite", "status is live region (D-05)", info);
-      check(info.key === "k1", "settings loaded", info);
-      check(!/自動オフ/.test(info.hint), "thinking hint corrected (B-17)", info.hint);
-      // input だけで保存される（change を待たない: B-17）
-      await page.click("#geminiCustomPrompt");
-      await page.keyboard.type("Keep Rust terms");
+      check(!info.keyField && info.toggleDisabled, "popup is for operations only; API keys are on the options page (decision 5)", info);
+      // ポップアップで変えたエンジンは保存され、設定ページで変えた項目を古い値で上書きしない
+      await sw(() => chrome.storage.local.set({ geminiCustomPrompt: "set on the options page" }));
+      await page.select("#engine", "builtin");
       await sleep(600);
-      const saved = await sw(() => chrome.storage.local.get("geminiCustomPrompt"));
-      check(saved.geminiCustomPrompt === "Keep Rust terms", "saved on input (B-17)", saved);
-      // 不正なモデル名は保存しない
-      await page.$eval("#geminiModel", (el) => (el.value = ""));
-      await page.click("#geminiModel");
-      await page.keyboard.type("bad model/../x");
-      await sleep(600);
-      const m = await sw(() => chrome.storage.local.get("geminiModel"));
-      const invalidShown = await page.$eval("#geminiModelError", (e) => !e.classList.contains("hidden"));
-      check(m.geminiModel !== "bad model/../x" && invalidShown, "invalid model not saved", { m, invalidShown });
-      // 日次上限の入力途中空欄で「0（無制限）」として保存しない（B-17）
-      await page.click("#advanced summary");
-      await page.click("#dailyCharLimit", { clickCount: 3 });
-      await page.keyboard.press("Backspace");
-      await sleep(600);
-      const d = await sw(() => chrome.storage.local.get("dailyCharLimit"));
-      check(d.dailyCharLimit === 200000, "empty dailyCharLimit keeps previous limit (B-17)", d);
+      const saved = await sw(() => chrome.storage.local.get(["engine", "geminiApiKey", "geminiCustomPrompt"]));
+      check(
+        saved.engine === "builtin" && saved.geminiApiKey === "k1" && saved.geminiCustomPrompt === "set on the options page",
+        "engine saved from the popup without clobbering other settings",
+        saved
+      );
+      // 設定ページへのリンク
+      const optTarget = browser.waitForTarget((t) => t.type() === "page" && t.url().includes("/options.html"), { timeout: 5000 }).catch(() => null);
+      await page.click("#settingsLink");
+      const optT = await optTarget;
+      check(Boolean(optT), "settings link opens the options page (decision 5)");
+      if (optT) await (await optT.page()).close().catch(() => {});
       // URL 別の案内判定（B-17）
       const urlMsgs = await sw(() => ({
         chrome: SJT_FLOW.describeUrl("chrome://extensions"),
@@ -1098,24 +1257,6 @@ async function main() {
         "URL-specific guidance codes (B-17)",
         urlMsgs
       );
-      // 無効な除外サイト行を UI でエラー表示する（CR-07）
-      await page.evaluate(() => {
-        const el = document.getElementById("blockedSites");
-        el.value = "bad host!";
-        el.dispatchEvent(new Event("change", { bubbles: true }));
-      });
-      await sleep(300);
-      const bsInvalid = await page.$eval("#blockedSites", (e) => ({
-        ariaInvalid: e.getAttribute("aria-invalid"),
-        errHidden: document.getElementById("blockedSitesError").classList.contains("hidden")
-      }));
-      check(bsInvalid.ariaInvalid === "true" && !bsInvalid.errHidden, "invalid blockedSites row shows alert (CR-07)", bsInvalid);
-      await page.evaluate(() => {
-        const el = document.getElementById("blockedSites");
-        el.value = "";
-        el.dispatchEvent(new Event("change", { bubbles: true }));
-      });
-      await sleep(300);
 
       // 設定保存失敗時に古い設定で外部翻訳へ進まない（CR-06） & 準備中の中止が効く（CR-12）
       const targetPage = await openPage("inner");
@@ -1683,6 +1824,745 @@ async function main() {
       await flow("restore", p14.url());
       await clearCache();
       await p14.close();
+    },
+
+    // --- v3.1 ---
+
+    async optionsPage() {
+      await setSettings({ geminiApiKey: "k1" });
+      const page = await browser.newPage();
+      await page.goto(`chrome-extension://${extensionId()}/options.html`);
+      await page.waitForFunction(() => !document.getElementById("optionsForm").disabled, { timeout: 4000 });
+      const info = await page.evaluate(() => ({
+        engines: Array.from(document.getElementById("engine").options).map((o) => o.value),
+        styles: document.getElementById("geminiStyle").options.length,
+        bilingualStyles: Array.from(document.getElementById("bilingualStyle").options).map((o) => o.value),
+        key: document.getElementById("geminiApiKey").value,
+        hint: document.getElementById("geminiModelHint").textContent,
+        role: document.getElementById("status").getAttribute("role")
+      }));
+      check(
+        info.engines.join(",") === "auto,builtin,gemini,deepl" && info.styles === 5 && info.bilingualStyles.join(",") === "standard,subtle,card",
+        "options page built from config (D-03)",
+        info
+      );
+      check(info.key === "k1" && info.role === "status", "settings loaded on options page", info);
+      check(!/自動オフ/.test(info.hint), "thinking hint corrected (B-17)", info.hint);
+      // input だけで保存される（change を待たない: B-17）
+      await page.click("#geminiCustomPrompt");
+      await page.keyboard.type("Keep Rust terms");
+      await sleep(600);
+      const saved = await sw(() => chrome.storage.local.get("geminiCustomPrompt"));
+      check(saved.geminiCustomPrompt === "Keep Rust terms", "saved on input (B-17)", saved);
+      // 不正なモデル名は保存しない
+      await page.$eval("#geminiModel", (el) => (el.value = ""));
+      await page.click("#geminiModel");
+      await page.keyboard.type("bad model/../x");
+      await sleep(600);
+      const m = await sw(() => chrome.storage.local.get("geminiModel"));
+      const invalidShown = await page.$eval("#geminiModelError", (e) => !e.classList.contains("hidden"));
+      check(m.geminiModel !== "bad model/../x" && invalidShown, "invalid model not saved", { m, invalidShown });
+      // 日次上限の入力途中空欄で「0（無制限）」として保存しない（B-17）
+      await page.click("#dailyCharLimit", { count: 3 });
+      await page.keyboard.press("Backspace");
+      await sleep(600);
+      const d = await sw(() => chrome.storage.local.get("dailyCharLimit"));
+      check(d.dailyCharLimit === 200000, "empty dailyCharLimit keeps previous limit (B-17)", d);
+      // 無効な除外サイト行を UI でエラー表示する（CR-07）
+      await page.evaluate(() => {
+        const el = document.getElementById("blockedSites");
+        el.value = "bad host!";
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      await sleep(300);
+      const bsInvalid = await page.$eval("#blockedSites", (e) => ({
+        ariaInvalid: e.getAttribute("aria-invalid"),
+        errHidden: document.getElementById("blockedSitesError").classList.contains("hidden")
+      }));
+      check(bsInvalid.ariaInvalid === "true" && !bsInvalid.errHidden, "invalid blockedSites row shows alert (CR-07)", bsInvalid);
+      // 対訳の見た目は設定ページで選ぶ
+      await page.select("#bilingualStyle", "subtle");
+      await sleep(300);
+      const bs = await sw(() => chrome.storage.local.get("bilingualStyle"));
+      check(bs.bilingualStyle === "subtle", "bilingual style saved", bs);
+      // 他のページで変わった値を反映する（ポップアップ ⇔ 設定ページ）
+      await sw(() => chrome.storage.local.set({ engine: "deepl" }));
+      await page.waitForFunction(() => document.getElementById("engine").value === "deepl", { timeout: 2000 }).catch(() => {});
+      check((await page.$eval("#engine", (e) => e.value)) === "deepl", "options page reflects changes made elsewhere");
+      // DeepL API キー入力直後（300ms デバウンス前）に同意ボタンが有効化され、クリックで権限要求・保存が走る
+      await setSettings({ deeplApiKey: "", externalConsent: {} });
+      await page.reload({ waitUntil: "load" });
+      await page.waitForFunction(() => !document.getElementById("optionsForm").disabled, { timeout: 4000 });
+      await page.evaluate(() => {
+        globalThis.__sjtDlPermReq = [];
+        chrome.permissions.request = async (p) => {
+          globalThis.__sjtDlPermReq.push(p.origins);
+          return true;
+        };
+      });
+      await page.$eval("#deeplApiKey", (el) => {
+        el.value = "pro-key-without-fx";
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      const enabledRightAway = await page.$eval("#consentDeepl", (b) => !b.disabled);
+      await page.click("#consentDeepl");
+      await page.waitForFunction(() => globalThis.__sjtDlPermReq.length > 0, { timeout: 3000 }).catch(() => {});
+      await sleep(300);
+      const dlPermReq = await page.evaluate(() => globalThis.__sjtDlPermReq);
+      const dlSaved = await sw(() => chrome.storage.local.get(["deeplApiKey", "externalConsent"]));
+      check(
+        enabledRightAway && dlPermReq.length === 1 && dlSaved.deeplApiKey === "pro-key-without-fx" && dlSaved.externalConsent.deepl > 0,
+        "DeepL key input immediately enables consent button and requests/saves",
+        { enabledRightAway, dlPermReq, dlSaved }
+      );
+      await page.close();
+    },
+
+    async promptAi() {
+      await setSettings({ engine: "auto", displayMode: "replace", useCache: true, geminiApiKey: "", deeplApiKey: "", externalConsent: {} });
+      await clearCache();
+      await installAiStubs({ translator: "available", prompt: "available", quotaOver: 3 });
+      const page = await openPage("basic");
+      try {
+        mock.log = [];
+        const r1 = await flow("translate", page.url());
+        const log1 = await aiLog();
+        check(
+          r1.ok && /Chrome内蔵AI・文脈重視/.test(r1.usedEngine || "") && mock.log.length === 0,
+          "auto uses Prompt API for inline-markup paragraphs without external requests (decision 2a)",
+          { r1, calls: mock.log.length }
+        );
+        const inline = await page.$eval("#p-inline", (p) => ({ text: p.textContent, link: !!p.querySelector("#p-link"), b: !!p.querySelector("#p-b") }));
+        check(!hasLatin(inline.text) && inline.link && inline.b, "Prompt API keeps inline markup (S-05)", inline);
+        const order = await page.$eval("#p-reorder", (p) => Array.from(p.children).map((c) => c.id).join(","));
+        check(order === "ro-a,ro-b", "Prompt API translation reorders tags to Japanese order", order);
+        check(!hasLatin(await text(page, "#p-plain")), "plain paragraph translated by the Translator API stage");
+        check(log1.lmClone > 0 && log1.lmClone === log1.lmDestroy, "every cloned session is destroyed (3.3.2)", log1);
+        check(
+          log1.lmConstraint > 0 && log1.lmCreate.length > 0 && log1.lmCreate[0].temperature === 0.1 && log1.lmCreate[0].topK === 3,
+          "structured output and sampling options passed to Prompt API",
+          log1.lmCreate
+        );
+        check(log1.lmCreate.some((c) => /タグは番号を変えずに/.test(c.system)), "markup rules in the Prompt API system prompt", log1.lmCreate.map((c) => c.system));
+        const bt = await text(page, "#breaktags");
+        check(!/ごみごみ/.test(bt) && !hasLatin(bt), "abnormally long Prompt API output discarded, then translated by the next stage (S-05)", bt);
+        // キャッシュの再利用
+        await flow("restore", page.url());
+        const textsBefore = (await aiLog()).lmTexts.length;
+        const r2 = await flow("translate", page.url());
+        const resent = (await aiLog()).lmTexts.slice(textsBefore);
+        // 再送されるのは、異常な訳として捨てた（キャッシュしていない）文章だけ
+        check(r2.ok && r2.cacheHits > 0 && resent.every((t) => t.includes("BREAKTAGS")), "Prompt API translations reused from cache", {
+          cacheHits: r2.cacheHits,
+          resent
+        });
+        // シークレットウィンドウの訳はキャッシュに書かない（S-04）
+        const before = await sw(() => SJT_CACHE.stats());
+        const tabId = await tabIdOf(page.url());
+        const incog = await sw(
+          async (tid, url) => {
+            try {
+              const r = await handleTranslateBatch(
+                { type: "TRANSLATE_BATCH", provider: "builtin-prompt", texts: ["Incognito only sentence for cache"], format: "plain", sourceLang: "en", options: { useCache: true } },
+                { id: chrome.runtime.id, tab: { id: tid, url, incognito: true }, url, frameId: 0 }
+              );
+              return { ok: true, t: r.translations[0] };
+            } catch (e) {
+              return { ok: false, error: String(e && e.message) };
+            }
+          },
+          tabId,
+          page.url()
+        );
+        const after = await sw(() => SJT_CACHE.stats());
+        check(incog.ok && incog.t && after.count === before.count, "incognito Prompt API result is not cached (S-04)", { incog, before, after });
+        // スタイルを指定したら「自動」でも Prompt API を優先する
+        await flow("restore", page.url());
+        await setSettings({ engine: "auto", displayMode: "replace", useCache: false, geminiStyle: "tech", geminiApiKey: "", deeplApiKey: "", externalConsent: {} });
+        const r3 = await flow("translate", page.url());
+        const log3 = await aiLog();
+        check(r3.ok && /文脈重視\(IT技術文書\)/.test(r3.usedEngine || ""), "style request prefers Prompt API in auto mode (3.5)", r3);
+        check(log3.lmCreate.some((c) => c.system.includes("IT技術文書向け")), "style guide included in the system prompt", log3.lmCreate.map((c) => c.system));
+        check(log3.lmQuota > 0 && log3.lmItems.some((n) => n <= 3) && !hasLatin(await text(page, "#p-plain")), "QuotaExceededError recovered by splitting the batch (3.3.3)", {
+          quota: log3.lmQuota,
+          items: log3.lmItems
+        });
+        await flow("restore", page.url());
+      } finally {
+        await restoreAiStubs();
+        await clearCache();
+        await page.close();
+      }
+    },
+
+    async modelDownloadUi() {
+      await setSettings({ engine: "builtin", displayMode: "replace" });
+      await installAiStubs({ translator: "downloadable", prompt: "none" });
+      const page = await openPage("basic");
+      const tabId = await tabIdOf(page.url());
+      let popup = null;
+      // ポップアップ側の Translator（ダウンロードを模擬。__sjtDl.release で完了する）
+      const popupTranslatorStub = () => {
+        globalThis.__sjtDl = { created: 0, aborted: 0, release: false };
+        globalThis.Translator = {
+          availability: async () => "downloadable",
+          create: (opts) =>
+            new Promise((resolve, reject) => {
+              globalThis.__sjtDl.created++;
+              const target = new EventTarget();
+              if (opts.monitor) opts.monitor(target);
+              const fire = (loaded, total) => target.dispatchEvent(new ProgressEvent("downloadprogress", { loaded, total }));
+              fire(0, 100);
+              setTimeout(() => fire(42, 100), 50);
+              if (opts.signal) {
+                opts.signal.addEventListener("abort", () => {
+                  globalThis.__sjtDl.aborted++;
+                  reject(new DOMException("aborted", "AbortError"));
+                });
+              }
+              const timer = setInterval(() => {
+                if (globalThis.__sjtDl.release) {
+                  clearInterval(timer);
+                  fire(100, 100);
+                  resolve({ destroy() {} });
+                }
+              }, 20);
+            })
+        };
+      };
+      try {
+        popup = await openPopupFor(tabId, page.url(), popupTranslatorStub);
+        await popup.waitForFunction(() => /取得が必要/.test(document.querySelector("#envCard .card-title-text").textContent), { timeout: 5000 });
+        await popup.click("#translateBtn");
+        await popup.waitForFunction(() => document.getElementById("downloadPct").textContent === "42%", { timeout: 5000 });
+        const mid = await popup.evaluate(() => ({
+          row: !document.getElementById("downloadRow").classList.contains("hidden"),
+          value: document.getElementById("downloadProgress").value,
+          btn: document.getElementById("translateBtn").textContent,
+          created: globalThis.__sjtDl.created
+        }));
+        check(mid.row && mid.value === 42 && mid.btn === "中止" && mid.created === 1, "model download starts on click and shows progress (4.2)", mid);
+        await sw(() => {
+          globalThis.__sjtTrState = "available";
+        });
+        await popup.evaluate(() => {
+          globalThis.__sjtDl.release = true;
+        });
+        await popup.waitForFunction(() => /完了/.test(document.getElementById("status").textContent), { timeout: 8000 });
+        check(!hasLatin(await text(page, "#p-plain")), "translation starts automatically after the download (4.2)");
+        await flow("restore", page.url());
+
+        // ダウンロード中の中止
+        await sw(() => {
+          globalThis.__sjtTrState = "downloadable";
+          SJT_PROVIDERS.disposeAll();
+        });
+        await popup.reload({ waitUntil: "load" });
+        await popup.waitForFunction(() => !document.getElementById("settingsForm").disabled, { timeout: 4000 });
+        await popup.waitForFunction(() => /取得が必要/.test(document.querySelector("#envCard .card-title-text").textContent), { timeout: 5000 });
+        await popup.click("#translateBtn");
+        await popup.waitForFunction(() => document.getElementById("downloadPct").textContent === "42%", { timeout: 5000 });
+        await popup.click("#downloadCancel");
+        await popup.waitForFunction(() => document.getElementById("translateBtn").textContent === "翻訳する", { timeout: 4000 });
+        const st = await popup.evaluate(() => ({
+          status: document.getElementById("status").textContent,
+          aborted: globalThis.__sjtDl.aborted,
+          rowHidden: document.getElementById("downloadRow").classList.contains("hidden")
+        }));
+        await sleep(300);
+        check(st.aborted === 1 && /中止/.test(st.status) && st.rowHidden, "cancelling the download aborts it and resets the UI (4.2)", st);
+        check(hasLatin(await text(page, "#p-plain")), "nothing translated after a cancelled download");
+      } finally {
+        if (popup) await popup.close().catch(() => {});
+        await restoreAiStubs();
+        await page.close();
+      }
+    },
+
+    async envCheckAndFallback() {
+      await setSettings({ engine: "auto", geminiApiKey: "", deeplApiKey: "", externalConsent: {} });
+      await installAiStubs({ translator: "none", prompt: "none" });
+      const page = await openPage("basic");
+      const tabId = await tabIdOf(page.url());
+      let popup = null;
+      try {
+        popup = await openPopupFor(tabId, page.url());
+        await popup.waitForFunction(() => !document.getElementById("envCard").classList.contains("hidden"), { timeout: 5000 });
+        const card = await popup.evaluate(() => ({
+          tone: document.getElementById("envCard").dataset.tone,
+          title: document.querySelector("#envCard .card-title-text").textContent,
+          lines: Array.from(document.querySelectorAll("#envCard .card-lines li")).map((li) => li.textContent),
+          byok: !document.getElementById("setupByokBtn").classList.contains("hidden")
+        }));
+        check(
+          card.tone === "warn" && /使えません/.test(card.title) && card.byok && card.lines.some((l) => /Chrome|Translator/.test(l)),
+          "unsupported environment shows the cause and BYOK guidance (4.3)",
+          card
+        );
+        const optionsTarget = browser.waitForTarget((t) => t.type() === "page" && t.url().includes("options.html#byok"), { timeout: 5000 });
+        await popup.click("#setupByokBtn");
+        const op = await (await optionsTarget).page();
+        // 新しいタブは最初の空のページから options.html へ移るので、移動で評価が失敗しても読み込みが終わるまで確かめ直す
+        let focused = null;
+        for (let i = 0; i < 40 && focused !== "geminiApiKey"; i++) {
+          focused = await op.evaluate(() => document.activeElement && document.activeElement.id).catch(() => null);
+          if (focused !== "geminiApiKey") await sleep(100);
+        }
+        check(focused === "geminiApiKey", "BYOK guidance opens the options page at the Gemini key", focused);
+        await op.close();
+
+        // Translator API の失敗 → Prompt API の失敗 → 同意済みの Gemini
+        await setSettings({ engine: "auto", displayMode: "replace", externalConsent: { gemini: Date.now() } });
+        await installAiStubs({ translator: "available", prompt: "available", translatorFails: true, promptFails: true });
+        mock.log = [];
+        const r = await flow("translate", page.url());
+        const log = await aiLog();
+        check(
+          r.ok && /Gemini/.test(r.usedEngine || "") && mock.log.length > 0 && log.trTranslate > 0 && log.lmPrompts > 0,
+          "auto falls back Translator API → Prompt API → consented Gemini (4.3)",
+          { r, log }
+        );
+        check((r.notes || []).some((n) => /内蔵AIで翻訳できなかった/.test(n) && /送信/.test(n)), "fallback to the external API is disclosed (S-03)", r.notes);
+        // 後の段で訳せた単位の失敗理由（内蔵AIのエラー）を「一部を翻訳できませんでした」の理由に出さない
+        check(!/stub failure/.test(r.warning || ""), "partial-failure reason comes from the last stage that failed", r.warning);
+        await flow("restore", page.url());
+
+        // Translator 非対応・Gemini Nano 未取得の既定（対訳・標準）でもダウンロード導線が出る
+        await setSettings({ engine: "auto", displayMode: "bilingual", geminiStyle: "standard", geminiApiKey: "", externalConsent: {} });
+        await installAiStubs({ translator: "unavailable", prompt: "downloadable" });
+        const nanoPop = await openPopupFor(tabId, page.url(), () => {
+          globalThis.LanguageModel = { availability: async () => "downloadable", create: async () => ({ destroy() {} }) };
+        });
+        await nanoPop.waitForFunction(() => !document.getElementById("envCard").classList.contains("hidden"), { timeout: 5000 });
+        const nanoCard = await nanoPop.evaluate(() => ({
+          tone: document.getElementById("envCard").dataset.tone,
+          dlBtn: !document.getElementById("downloadPromptBtn").classList.contains("hidden")
+        }));
+        check(nanoCard.tone === "download" && nanoCard.dlBtn, "default bilingual shows Gemini Nano download when Translator is unavailable", nanoCard);
+        await nanoPop.close();
+
+        // 自動翻訳中の単発フォールバックで成功済みの内蔵AI段が恒久削除されない
+        await page.bringToFront();
+        await setSettings({ engine: "auto", displayMode: "replace", autoWatch: true, useCache: false, geminiApiKey: "k1", externalConsent: { gemini: Date.now() } });
+        await installAiStubs({ translator: "available", prompt: "none" });
+        await sw(() => {
+          const KANA = "あいうえおかきくけこさしすせそたちつてとなにぬねのは";
+          const kana = (s) => s.replace(/[A-Za-z]/g, (c) => KANA[c.toLowerCase().charCodeAt(0) - 97]);
+          globalThis.Translator = {
+            availability: async () => "available",
+            create: async () => ({
+              translate: async (t) => {
+                globalThis.__sjtAiLog.trTranslate++;
+                if (t.includes("FORCE_FALLBACK")) throw new DOMException("unsupported item", "UnknownError");
+                return kana(t);
+              },
+              destroy() {}
+            })
+          };
+          SJT_PROVIDERS.disposeAll();
+        });
+        mock.log = [];
+        const rKeep = await flow("translate", page.url());
+        check(rKeep.ok && /Chrome内蔵AI/.test(rKeep.usedEngine || "") && mock.log.length === 0, "initial run uses builtin-translator", rKeep);
+        await page.evaluate(() => {
+          const p = document.createElement("p");
+          p.id = "dyn-fb";
+          p.textContent = "FORCE_FALLBACK single item";
+          document.body.appendChild(p);
+        });
+        await page.waitForFunction(() => !/[A-Za-z]/.test(document.getElementById("dyn-fb").textContent), { polling: 100, timeout: 5000 }).catch(() => {});
+        const fbText = await text(page, "#dyn-fb");
+        const sentFb = mock.log.some((l) => l.items.some((it) => it.t.includes("FORCE_FALLBACK")));
+        mock.log = [];
+        await page.evaluate(() => {
+          const p = document.createElement("p");
+          p.id = "dyn-local";
+          p.textContent = "Second dynamic sentence after fallback";
+          document.body.appendChild(p);
+        });
+        await page.waitForFunction(() => !/[A-Za-z]/.test(document.getElementById("dyn-local").textContent), { polling: 100, timeout: 5000 }).catch(() => {});
+        const localText = await text(page, "#dyn-local");
+        const sentAfter = mock.log.some((l) => l.items.some((it) => it.t.includes("Second dynamic sentence")));
+        check(
+          !hasLatin(fbText) && !hasLatin(localText) && sentFb && !sentAfter,
+          "single auto fallback does not drop builtin-translator for subsequent items",
+          { fbText, localText, sentFb, sentAfter }
+        );
+        await flow("restore", page.url());
+      } finally {
+        if (popup) await popup.close().catch(() => {});
+        await restoreAiStubs();
+        await page.close();
+      }
+    },
+
+    async optionalPermissions() {
+      check(
+        !REPO_MANIFEST.host_permissions &&
+          JSON.stringify(REPO_MANIFEST.optional_host_permissions) ===
+            JSON.stringify(["https://generativelanguage.googleapis.com/*", "https://api-free.deepl.com/*", "https://api.deepl.com/*"]),
+        "external API hosts are optional permissions (ADR-03)",
+        REPO_MANIFEST
+      );
+      await setSettings({ engine: "gemini" });
+      const page = await openPage("basic");
+      const tabId = await tabIdOf(page.url());
+      let popup = null;
+      try {
+        // 通信の許可がなければ送信しない（service worker 側でも確認する）
+        await sw(() => {
+          globalThis.__sjtOrigContains = chrome.permissions.contains;
+          chrome.permissions.contains = async () => false;
+        });
+        mock.log = [];
+        const r = await flow("translate", page.url());
+        check(r.ok === false && r.code === "PERMISSION_REQUIRED" && r.engine === "gemini" && mock.log.length === 0, "translation stops without host permission (ADR-03)", r);
+        const direct = await sw(
+          async (tid, url) => {
+            try {
+              await handleTranslateBatch(
+                { type: "TRANSLATE_BATCH", provider: "gemini", texts: ["Direct permission bypass"], format: "plain", options: {} },
+                { id: chrome.runtime.id, tab: { id: tid, url, incognito: false }, url, frameId: 0 }
+              );
+              return { ok: true };
+            } catch (e) {
+              return { ok: false, code: e.code, fatal: e.fatal };
+            }
+          },
+          tabId,
+          page.url()
+        );
+        check(direct.code === "PERMISSION_REQUIRED" && direct.fatal && mock.log.length === 0, "SW gate rejects TRANSLATE_BATCH without permission (6.1)", direct);
+        await sw(() => {
+          chrome.permissions.contains = globalThis.__sjtOrigContains;
+          delete globalThis.__sjtOrigContains;
+        });
+
+        // 同意パネルの承認で、そのエンジンの送信先だけの通信の許可を求めてから翻訳する
+        await setSettings({ engine: "gemini", externalConsent: {} });
+        popup = await openPopupFor(tabId, page.url());
+        await popup.evaluate(() => {
+          globalThis.__sjtPermRequests = [];
+          chrome.permissions.request = async (p) => {
+            globalThis.__sjtPermRequests.push(p.origins);
+            return true;
+          };
+        });
+        mock.log = [];
+        await popup.click("#translateBtn");
+        await popup.waitForFunction(() => !document.getElementById("consentPanel").classList.contains("hidden"), { timeout: 5000 });
+        check(mock.log.length === 0, "nothing is sent before consent", mock.log.length);
+        await popup.click("#consentAccept");
+        await popup.waitForFunction(() => /完了/.test(document.getElementById("status").textContent), { timeout: 8000 });
+        const req = await popup.evaluate(() => globalThis.__sjtPermRequests);
+        const consent = await sw(() => chrome.storage.local.get("externalConsent"));
+        check(
+          JSON.stringify(req) === JSON.stringify([["http://127.0.0.1/*"]]) && consent.externalConsent.gemini > 0 && mock.log.length > 0,
+          "consent requests only the engine's origin, then translates (6.1)",
+          { req, consent, calls: mock.log.length }
+        );
+        await flow("restore", page.url());
+
+        // 通信が許可されなければ同意も保存しない
+        await setSettings({ engine: "gemini", externalConsent: {} });
+        await popup.reload({ waitUntil: "load" });
+        await popup.waitForFunction(() => !document.getElementById("settingsForm").disabled, { timeout: 4000 });
+        await popup.evaluate(() => {
+          chrome.permissions.request = async () => false;
+        });
+        await popup.click("#translateBtn");
+        await popup.waitForFunction(() => !document.getElementById("consentPanel").classList.contains("hidden"), { timeout: 5000 });
+        await popup.click("#consentAccept");
+        await popup.waitForFunction(() => /許可が得られなかった/.test(document.getElementById("status").textContent), { timeout: 5000 }).catch(() => {});
+        const c2 = await sw(() => chrome.storage.local.get("externalConsent"));
+        check(!c2.externalConsent.gemini && /許可が得られなかった/.test(await text(popup, "#status")), "denied permission keeps consent unsaved (6.1)", c2);
+
+        // ポップアップが閉じても、通信が許可されたら service worker が同意を保存する
+        await setSettings({ engine: "gemini", externalConsent: {} });
+        const pend = await sw(async () => {
+          await chrome.storage.session.set({ sjtPendingConsent: { engine: "gemini", at: Date.now() } });
+          await completePendingConsent();
+          const s = await chrome.storage.local.get("externalConsent");
+          const p = await chrome.storage.session.get("sjtPendingConsent");
+          return { consent: s.externalConsent, pending: p.sjtPendingConsent || null };
+        });
+        check(pend.consent.gemini > 0 && pend.pending === null, "pending consent is completed by the SW after the grant", pend);
+
+        // 同意を取り消すと通信の許可も返却する
+        const op = await browser.newPage();
+        await op.goto(`chrome-extension://${extensionId()}/options.html`);
+        await op.waitForFunction(() => !document.getElementById("optionsForm").disabled, { timeout: 4000 });
+        await op.evaluate(() => {
+          globalThis.__sjtRemoved = [];
+          chrome.permissions.remove = async (p) => {
+            globalThis.__sjtRemoved.push(p.origins);
+            return true;
+          };
+        });
+        await op.waitForFunction(() => !document.getElementById("revokeGemini").disabled, { timeout: 3000 }).catch(() => {});
+        await op.click("#revokeGemini");
+        await op.waitForFunction(() => globalThis.__sjtRemoved.length > 0, { timeout: 3000 }).catch(() => {});
+        const removed = await op.evaluate(() => globalThis.__sjtRemoved);
+        const c3 = await sw(() => chrome.storage.local.get("externalConsent"));
+        check(!c3.externalConsent.gemini && JSON.stringify(removed) === JSON.stringify([["http://127.0.0.1/*"]]), "revoking consent also removes the host permission (6.1)", { removed, c3 });
+        await op.close();
+      } finally {
+        await sw(() => {
+          if (globalThis.__sjtOrigContains) {
+            chrome.permissions.contains = globalThis.__sjtOrigContains;
+            delete globalThis.__sjtOrigContains;
+          }
+        });
+        if (popup) await popup.close().catch(() => {});
+        await page.close();
+      }
+    },
+
+    async bilingualUx() {
+      await setSettings({ displayMode: "bilingual", bilingualStyle: "card" });
+      const page = await openPage("bilingual");
+      const tabId = await tabIdOf(page.url());
+      let popup = null;
+      const vis = () =>
+        page.evaluate(() => {
+          const spans = [...document.querySelectorAll(".sjt-bilingual-trans")];
+          const shadow = document.getElementById("widget").shadowRoot;
+          const sspans = [...shadow.querySelectorAll(".sjt-bilingual-trans")];
+          const shown = (el) => getComputedStyle(el).display !== "none";
+          return { n: spans.length, sn: sspans.length, shown: spans.filter(shown).length, sshown: sspans.filter(shown).length };
+        });
+      try {
+        mock.log = [];
+        const r = await flow("translate", page.url());
+        check(r.ok, "bilingual translate ok", r);
+        const v1 = await vis();
+        check(v1.n > 0 && v1.sn > 0 && v1.shown === v1.n && v1.sshown === v1.sn, "translations visible in the document and shadow DOM", v1);
+        const calls = mock.log.length;
+        const h = await sw((id) => SJT_FLOW.setBilingualVisibility(id, false), tabId);
+        const v2 = await vis();
+        check(h.ok && h.count === v1.n + v1.sn && v2.n === v1.n && v2.shown === 0 && v2.sshown === 0, "translations hidden without removing them (5.1)", { h, v2 });
+        const st = await flow("status", page.url());
+        check(st && st.bilingualHidden === true && st.bilingualCount === v1.n + v1.sn, "status reports hidden translations", st && { hidden: st.bilingualHidden, count: st.bilingualCount });
+        await sw((id) => toggleBilingualVisibility(id), tabId);
+        const v3 = await vis();
+        check(v3.shown === v3.n && v3.sshown === v3.sn && mock.log.length === calls, "shortcut shows translations again without re-translation (5.1)", { v3, calls: mock.log.length });
+        const layout = await page.evaluate(() => {
+          const heading = document.querySelector("#heading .sjt-bilingual-trans");
+          const hs = heading && getComputedStyle(heading);
+          const next = document.getElementById("rowbox").nextElementSibling;
+          return {
+            letter: hs && hs.letterSpacing,
+            transform: hs && hs.textTransform,
+            radius: hs && hs.borderTopLeftRadius,
+            lang: heading && heading.getAttribute("lang"),
+            titleInside: Boolean(document.querySelector("#card1-title .sjt-bilingual-trans")),
+            afterRow: Boolean(next && next.classList.contains("sjt-bilingual-trans"))
+          };
+        });
+        check(layout.letter === "normal" && layout.transform === "none" && layout.lang === "ja", "site letter-spacing / uppercase not inherited (5.2)", layout);
+        check(layout.radius === "6px", "card bilingual style applied (5.2)", layout);
+        check(layout.titleInside, "flex nowrap item keeps the translation inside its text block (5.2)", layout);
+        check(layout.afterRow, "row flex box inside a column flex gets the translation after it (5.2)", layout);
+        // ポップアップの「訳を隠す / 訳を表示」
+        popup = await openPopupFor(tabId, page.url());
+        await popup.waitForFunction(() => !document.getElementById("toggleBilingualBtn").disabled, { timeout: 4000 });
+        await popup.click("#toggleBilingualBtn");
+        await popup.waitForFunction(() => document.getElementById("toggleBilingualBtn").textContent === "訳を表示", { timeout: 3000 }).catch(() => {});
+        const v4 = await vis();
+        const btn = await text(popup, "#toggleBilingualBtn");
+        check(btn === "訳を表示" && v4.shown === 0 && v4.sshown === 0, "popup button hides translations (5.1)", { btn, v4 });
+        await popup.click("#toggleBilingualBtn");
+        await popup.waitForFunction(() => document.getElementById("toggleBilingualBtn").textContent === "訳を隠す", { timeout: 3000 }).catch(() => {});
+        check((await vis()).shown === v1.n, "popup button shows translations again");
+        await flow("restore", page.url());
+        check((await vis()).n === 0, "restore removes translations");
+      } finally {
+        if (popup) await popup.close().catch(() => {});
+        await page.close();
+      }
+    },
+
+    // 古い RFC（rfc-editor / datatracker の HTML 版）・プレーンテキストの <pre> の本文を段落ごとに訳す
+    async prosePre() {
+      const page = await openPage("prose");
+      const CODE_IDS = ["code-1", "code-2", "code-3", "code-4"];
+      const sentTexts = () => mock.log.flatMap((l) => (l.items || []).map((it) => it.t));
+      const snap = () =>
+        page.evaluate((ids) => {
+          const nodes = {};
+          for (const pre of document.querySelectorAll("pre")) nodes[pre.id] = pre.childNodes.length;
+          return { body: document.body.innerHTML, nodes, code: ids.map((id) => document.getElementById(id).innerHTML) };
+        }, CODE_IDS);
+      const perPre = (cls) =>
+        page.evaluate(
+          (cls, ids) => {
+            const n = (id) => document.querySelectorAll(`#${id} > .${cls}`).length;
+            const inCode = ids.reduce((s, id) => s + document.querySelectorAll(`#${id} .sjt-bilingual-trans, #${id} .sjt-prose-trans`).length, 0);
+            return { p1: n("page-1"), p2: n("page-2"), p3: n("page-3"), code: inCode };
+          },
+          cls,
+          CODE_IDS
+        );
+      try {
+        const before = await snap();
+        // 1. 対訳モード: 段落の最後の行の直後に訳文を入れる
+        await setSettings({ displayMode: "bilingual" });
+        mock.log = [];
+        const r1 = await flow("translate", page.url());
+        check(r1.ok, "bilingual translate ok", r1);
+        const sent = sentTexts();
+        const counts = await perPre("sjt-bilingual-trans");
+        check(counts.p1 === 3 && counts.p2 === 3 && counts.p3 === 1 && counts.code === 0, "RFC page paragraphs and headings translated, code pres untouched", counts);
+        const merged =
+          "Implementations that receive a widget name which does not match this rule MUST reject the request and SHOULD report the error to the sender in a diagnostic message.";
+        check(sent.includes(merged) && !sent.includes("sender in a diagnostic message."), "paragraph split by a page break sent as one sentence", sent);
+        check(
+          sent.includes(
+            "The Example Widget Protocol (EWP) is a simple request and response protocol for exchanging widget descriptions between cooperating systems. It is described in [WIDGET] and is used here only as a test document."
+          ),
+          "hard-wrapped lines joined into one paragraph",
+          sent
+        );
+        check(sent.some((t) => t.startsWith("The widget header is laid out")), "diagram-heavy page of a paged document still translated", sent);
+        const leaked = sent.filter((t) => /widget-name|4BIT|Standards Track|RFC 9999|Compute the checksum|highlighted block|marked as a code block|Fetch the widget list/.test(t));
+        check(leaked.length === 0, "code, ABNF and page header/footer not sent", leaked);
+        const place = await page.evaluate(() => {
+          const endsWith = (span, tail) => Boolean(span && span.previousSibling && span.previousSibling.nodeType === 3 && span.previousSibling.nodeValue.endsWith(tail));
+          const ewp = [...document.querySelectorAll("#page-1 > .sjt-bilingual-trans")].find((s) => endsWith(s, "a test document.\n"));
+          const style = ewp && getComputedStyle(ewp);
+          return {
+            ewp: Boolean(ewp),
+            merged: endsWith(document.querySelector("#page-2 > .sjt-bilingual-trans"), "sender in a diagnostic message.\n"),
+            margin: style ? parseFloat(style.marginLeft) : -1,
+            font: style ? style.fontFamily : ""
+          };
+        });
+        check(place.ewp && place.merged, "translation placed after the last line of each paragraph", place);
+        check(place.margin > 0 && !/monospace/.test(place.font), "translation aligned with the paragraph indent in a proportional font", place);
+        check(JSON.stringify((await snap()).code) === JSON.stringify(before.code), "code pres unchanged in bilingual mode");
+        await flow("restore", page.url());
+        const restored1 = await snap();
+        check(
+          restored1.body === before.body && JSON.stringify(restored1.nodes) === JSON.stringify(before.nodes),
+          "bilingual restore merges split text nodes back exactly",
+          { diff: diff(before.body, restored1.body), nodes: restored1.nodes, before: before.nodes }
+        );
+
+        // 2. 置換モード: 段落の原文を空にして訳文を入れる（ページのヘッダー・フッターとコードは残す）
+        await setSettings({ displayMode: "replace" });
+        mock.log = [];
+        const r2 = await flow("translate", page.url());
+        check(r2.ok, "replace translate ok", r2);
+        const counts2 = await perPre("sjt-prose-trans");
+        check(counts2.p1 === 3 && counts2.p2 === 3 && counts2.p3 === 1 && counts2.code === 0, "replace mode inserts translated paragraphs", counts2);
+        const rep = await page.evaluate(() => {
+          const visible = (id) =>
+            [...document.getElementById(id).childNodes]
+              .filter((n) => !(n.nodeType === 1 && n.classList.contains("sjt-prose-trans")))
+              .map((n) => n.textContent)
+              .join("");
+          return {
+            p1: visible("page-1"),
+            p2: visible("page-2"),
+            link: Boolean(document.querySelector('a[href="#ref-WIDGET"]')),
+            anchor: Boolean(document.getElementById("section-1"))
+          };
+        });
+        check(!rep.p1.includes("Example Widget Protocol (EWP)") && !rep.p2.includes("diagnostic message") && !rep.p2.includes("Every message"), "original paragraph text hidden in replace mode", rep);
+        check(rep.p1.includes("Standards Track") && rep.p1.includes("RFC 9999") && rep.p1.includes("widget-name = 1*"), "page header/footer and ABNF kept in replace mode", rep.p1);
+        check(rep.link && rep.anchor, "elements of replaced paragraphs kept (in-page link targets)", rep);
+        check(JSON.stringify((await snap()).code) === JSON.stringify(before.code), "code pres unchanged in replace mode");
+        await flow("restore", page.url());
+        const restored2 = await snap();
+        check(
+          restored2.body === before.body && JSON.stringify(restored2.nodes) === JSON.stringify(before.nodes),
+          "replace restore brings the original text back exactly",
+          { diff: diff(before.body, restored2.body), nodes: restored2.nodes }
+        );
+
+        // 3. <pre> 段落内の translate="no" / 非表示 / contenteditable は送信せず、置換モードでも消去しない
+        await page.evaluate(() => {
+          const pre = document.createElement("pre");
+          pre.id = "sec-pre";
+          pre.innerHTML =
+            "1. Security\n\n" +
+            "The Example Widget Protocol is a simple request and response protocol\n" +
+            "used between cooperating systems across the public Internet. It keeps\n" +
+            '<span id="sec-no-tr" translate="no">SECRET_NO_TR</span> and <span id="sec-hid" style="display:none">HIDDEN_NOTE</span>\n' +
+            'and <span id="sec-ed" contenteditable="true">USER_DRAFT</span> inside this paragraph for verification.\n';
+          document.body.appendChild(pre);
+        });
+        const secBefore = await page.$eval("#sec-pre", (el) => el.innerHTML);
+        await setSettings({ displayMode: "bilingual" });
+        mock.log = [];
+        await flow("translate", page.url());
+        const secBiSent = sentTexts().join("\n");
+        check(
+          !/SECRET_NO_TR|HIDDEN_NOTE|USER_DRAFT/.test(secBiSent),
+          "prose bilingual excludes translate=no, hidden, and contenteditable text",
+          secBiSent.match(/SECRET_NO_TR|HIDDEN_NOTE|USER_DRAFT/g)
+        );
+        await flow("restore", page.url());
+
+        await setSettings({ displayMode: "replace" });
+        mock.log = [];
+        await flow("translate", page.url());
+        const secRepSent = sentTexts().join("\n");
+        const secKept = await page.evaluate(() => ({
+          noTr: document.getElementById("sec-no-tr").textContent,
+          hid: document.getElementById("sec-hid").textContent,
+          ed: document.getElementById("sec-ed").textContent
+        }));
+        check(
+          !/SECRET_NO_TR|HIDDEN_NOTE|USER_DRAFT/.test(secRepSent) &&
+            secKept.noTr === "SECRET_NO_TR" &&
+            secKept.hid === "HIDDEN_NOTE" &&
+            secKept.ed === "USER_DRAFT",
+          "prose replace excludes and preserves translate=no, hidden, and contenteditable text",
+          { leaked: secRepSent.match(/SECRET_NO_TR|HIDDEN_NOTE|USER_DRAFT/g), secKept }
+        );
+        await flow("restore", page.url());
+        const secAfter = await page.$eval("#sec-pre", (el) => el.innerHTML);
+        check(secAfter === secBefore, "prose security paragraph restores exactly", diff(secBefore, secAfter));
+      } finally {
+        await page.close();
+      }
+
+      // 3. 遅延翻訳: 長い <pre>（.txt の表示）は段落ごとの目印を置き、画面に近づいた段落から訳す
+      await setSettings({ engine: "builtin", displayMode: "bilingual", lazyTranslate: true });
+      await installAiStubs({ translator: "available", prompt: "none" });
+      const long = await openPage("prose-long");
+      try {
+        const before = await long.evaluate(() => document.body.innerHTML);
+        const r3 = await flow("translate", long.url());
+        const s1 = await long.evaluate(() => ({
+          marks: document.querySelectorAll("#txt > .sjt-prose-mark").length,
+          tr: document.querySelectorAll("#txt > .sjt-bilingual-trans").length
+        }));
+        check(r3.ok && r3.deferred > 0, "long plain-text pre deferred (lazy)", r3);
+        check(s1.marks === 80 && s1.tr > 0 && s1.tr < 40, "one marker per paragraph, only nearby paragraphs translated first", s1);
+        await long.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+        const lastIsTranslation = () => {
+          const last = document.getElementById("txt").lastChild;
+          return Boolean(last && last.nodeType === 1 && last.classList.contains("sjt-bilingual-trans"));
+        };
+        await long.waitForFunction(lastIsTranslation, { timeout: 5000 }).catch(() => {});
+        const s2 = await long.evaluate(() => {
+          const pre = document.getElementById("txt");
+          const last = pre.lastChild;
+          return {
+            tr: pre.querySelectorAll(":scope > .sjt-bilingual-trans").length,
+            last: Boolean(last && last.nodeType === 1 && last.classList.contains("sjt-bilingual-trans"))
+          };
+        });
+        check(s2.last && s2.tr > s1.tr && s2.tr < 80, "paragraphs near the scrolled position translated, the middle still deferred", { s1, s2 });
+        await flow("restore", long.url());
+        const after = await long.evaluate(() => ({ body: document.body.innerHTML, nodes: document.getElementById("txt").childNodes.length }));
+        check(after.body === before && after.nodes === 1, "lazy markers and split text nodes removed on restore", { nodes: after.nodes, diff: diff(before, after.body) });
+      } finally {
+        await restoreAiStubs();
+        await long.close();
+      }
     }
   };
 

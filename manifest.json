@@ -1,25 +1,30 @@
 {
   "manifest_version": 3,
-  "name": "Simple JP Translator",
-  "version": "3.0.1",
-  "description": "Webページを日本語に翻訳します（Chrome内蔵AI / Gemini API / DeepL API・対訳表示・動的ページ対応）",
+  "name": "__MSG_extName__",
+  "version": "3.1.0",
+  "description": "__MSG_extDescription__",
+  "default_locale": "en",
   "minimum_chrome_version": "121",
   "permissions": ["activeTab", "scripting", "storage"],
-  "host_permissions": [
+  "optional_host_permissions": [
+    "https://generativelanguage.googleapis.com/*",
     "https://api-free.deepl.com/*",
-    "https://api.deepl.com/*",
-    "https://generativelanguage.googleapis.com/*"
+    "https://api.deepl.com/*"
   ],
   "background": {
     "service_worker": "background.js"
   },
   "action": {
     "default_popup": "popup.html",
-    "default_title": "Simple JP Translator",
+    "default_title": "__MSG_actionTitle__",
     "default_icon": {
       "16": "icons/icon16.png",
       "32": "icons/icon32.png"
     }
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
   },
   "icons": {
     "16": "icons/icon16.png",
@@ -32,7 +37,10 @@
       "suggested_key": {
         "default": "Alt+Shift+K"
       },
-      "description": "このページを翻訳する / 原文に戻す"
+      "description": "__MSG_commandToggleTranslation__"
+    },
+    "toggle-bilingual-visibility": {
+      "description": "__MSG_commandToggleBilingual__"
     }
   }
 }

@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Bilingual fixture</title>
+<style>
+  body { font-family: sans-serif; width: 900px; }
+  h2 { letter-spacing: 0.3em; text-transform: uppercase; }
+  ul.cards { list-style: none; padding: 0; }
+  ul.cards li { display: flex; flex-wrap: nowrap; gap: 8px; align-items: baseline; }
+  .col { display: flex; flex-direction: column; }
+  .rowbox { display: flex; gap: 6px; }
+</style>
+</head>
+<body>
+<h2 id="heading">Spaced uppercase heading</h2>
+<p id="para">A normal paragraph with enough words to translate.</p>
+<ul class="cards">
+  <li id="card1"><div class="title" id="card1-title">First card title that is fairly long</div><span class="meta" id="card1-meta">Updated recently</span></li>
+</ul>
+<div class="col" id="colparent"><div class="rowbox" id="rowbox">Row box text inside a column<span id="rowbox-span">tail item text</span></div></div>
+<my-widget id="widget"></my-widget>
+<script>
+  customElements.define("my-widget", class extends HTMLElement {
+    constructor() {
+      super();
+      this.attachShadow({ mode: "open" }).innerHTML = "<p id='shadow-p'>Shadow DOM paragraph text</p>";
+    }
+  });
+</script>
+</body>
+</html>

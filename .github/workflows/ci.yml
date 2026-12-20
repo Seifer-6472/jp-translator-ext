@@ -1,0 +1,67 @@
+# 構文チェック・ESLint・ユニットテスト・ストア用パッケージの検証と、実 Chrome での E2E テスト（設計 8.4）
+# 開発用の依存（ESLint・puppeteer-core）は tests/package.json にまとめている
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  static-and-unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: tests/package-lock.json
+      - name: Install dev tools
+        run: npm ci
+        working-directory: tests
+      - name: Syntax check (node --check)
+        run: node scripts/check-syntax.mjs
+      - name: ESLint
+        run: npm run lint
+        working-directory: tests
+      - name: Unit tests (node --test)
+        run: node --test tests/unit/
+      - name: Store package check
+        run: node scripts/package.mjs --check
+
+  e2e:
+    runs-on: ubuntu-latest
+    needs: static-and-unit
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: tests/package-lock.json
+      - name: Set up Chrome (stable)
+        id: chrome
+        uses: browser-actions/setup-chrome@v2
+        with:
+          chrome-version: stable
+          install-dependencies: true
+      - name: Install dev tools
+        run: npm ci
+        working-directory: tests
+      - name: E2E tests (headless Chrome + mocked AI / APIs)
+        run: npm run test:e2e
+        working-directory: tests
+        env:
+          SJT_CHROME: ${{ steps.chrome.outputs.chrome-path }}
+          # GitHub の Ubuntu ランナーでは Chrome のサンドボックスを使えない場合がある（テスト専用のプロファイル）
+          SJT_CHROME_ARGS: --no-sandbox

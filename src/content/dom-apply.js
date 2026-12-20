@@ -14,6 +14,9 @@
 
   const BILINGUAL_CLASS = C.BILINGUAL_CLASS;
   const FLEX_CLASS = BILINGUAL_CLASS + "--flex";
+  // 文章の <pre> の段落を置換モードで訳したときの訳文（対訳の表示切り替えでは隠さない）と、長い <pre> の段落の目印
+  const PROSE_CLASS = "sjt-prose-trans";
+  const PROSE_MARK_CLASS = "sjt-prose-mark";
   const VOLATILE_QUIET_MS = 4000;
   // 並べ替えで動かすと再読み込み・再生停止・入力内容の消失が起きうる要素
   const UNMOVABLE_SELECTOR =
@@ -24,16 +27,11 @@
     "thead", "tbody", "tfoot", "body", "html"
   ]);
 
-  // 色はページの文字色と混ぜて、明るい背景でも暗い背景でも見えるようにする
-  const STYLE_TEXT = [
-    `.${BILINGUAL_CLASS} {`,
+  // 対訳の共通スタイル。見出しの字間・大文字化・リンクの下線などサイト側の指定を引き継がず、日本語の禁則で折り返す
+  const BASE_RULES = [
     "  display: block !important;",
-    "  margin: 0.25em 0 0.15em !important;",
-    "  padding: 0.1em 0 0.1em 0.65em !important;",
-    "  border-inline-start: 3px solid color-mix(in srgb, #1a73e8 65%, currentColor) !important;",
     "  float: none !important;",
     "  position: static !important;",
-    "  font-size: 0.92em;",
     "  font-weight: normal;",
     "  font-style: normal;",
     "  line-height: 1.5;",
@@ -41,9 +39,72 @@
     "  text-indent: 0;",
     "  white-space: pre-line;",
     "  overflow-wrap: anywhere;",
-    "}",
-    `.${FLEX_CLASS} { flex: 1 1 100%; min-width: 0; grid-column: 1 / -1; }`
-  ].join("\n");
+    "  letter-spacing: normal !important;",
+    "  text-transform: none !important;",
+    "  text-decoration: none !important;",
+    "  word-break: normal !important;",
+    "  line-break: strict;"
+  ];
+  // 見た目のプリセット（色はページの文字色と混ぜて、明るい背景でも暗い背景でも見えるようにする）
+  const PRESET_RULES = {
+    standard: [
+      "  margin: 0.25em 0 0.15em !important;",
+      "  padding: 0.1em 0 0.1em 0.65em !important;",
+      "  border: 0 !important;",
+      "  border-inline-start: 3px solid color-mix(in srgb, #1a73e8 65%, currentColor) !important;",
+      "  font-size: 0.92em;",
+      "  opacity: 0.92;"
+    ],
+    subtle: [
+      "  margin: 0.2em 0 0.1em !important;",
+      "  padding: 0 !important;",
+      "  border: 0 !important;",
+      "  font-size: 0.9em;",
+      "  opacity: 0.8;"
+    ],
+    card: [
+      "  margin: 0.35em 0 0.3em !important;",
+      "  padding: 0.45em 0.7em !important;",
+      "  border: 0 !important;",
+      "  border-radius: 6px !important;",
+      "  background: color-mix(in srgb, #1a73e8 9%, transparent) !important;",
+      "  font-size: 0.92em;",
+      "  opacity: 0.95;"
+    ]
+  };
+  // 訳文を一時的に隠す（DOM はそのまま。各ルートの style 要素にだけ付け外しする）
+  const HIDDEN_RULE = `.${BILINGUAL_CLASS} { display: none !important; }`;
+  // <pre> の中の訳文は等幅の字体を引き継がず、通常の文章の字体で折り返す（1 行が長くなりすぎないよう幅も抑える）
+  const PRE_FONT = 'font-family: system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", Meiryo, sans-serif; max-width: 46em;';
+  const PROSE_RULES = [
+    `pre > .${BILINGUAL_CLASS} { ${PRE_FONT} }`,
+    `.${PROSE_CLASS} {`,
+    ...BASE_RULES,
+    "  margin: 0.15em 0 !important;",
+    "  padding: 0 !important;",
+    "  border: 0 !important;",
+    "  line-height: 1.6;",
+    `  ${PRE_FONT}`,
+    "}"
+  ];
+
+  let bilingualStyle = "standard";
+  let targetLang = C.DEFAULT_TARGET_LANG;
+  let bilingualHidden = false;
+
+  function styleText() {
+    const preset = PRESET_RULES[bilingualStyle] || PRESET_RULES.standard;
+    const lines = [
+      `.${BILINGUAL_CLASS} {`,
+      ...BASE_RULES,
+      ...preset,
+      "}",
+      `.${FLEX_CLASS} { flex: 1 1 100%; min-width: 0; grid-column: 1 / -1; }`,
+      ...PROSE_RULES
+    ];
+    if (bilingualHidden) lines.push(HIDDEN_RULE);
+    return lines.join("\n");
+  }
 
   const STATUS = Object.freeze({
     APPLIED: "applied", // DOM を書き換えた
@@ -57,7 +118,8 @@
   let records = [];
   let owners = new WeakMap(); // Text -> 記録（text / bilingual）
   let attrOwners = new WeakMap(); // Element -> Map(attr -> 記録)
-  let ownElements = new WeakSet(); // 拡張が挿入した要素（対訳 span・style）
+  let ownElements = new WeakSet(); // 拡張が挿入した要素（対訳 span・style・文章の <pre> の目印）
+  let proseMarks = new WeakSet(); // 長い文章の <pre> の段落の目印（遅延翻訳の交差判定に使う）
   let spanRecords = new WeakMap(); // 対訳 span -> 記録
   let styleByRoot = new WeakMap(); // Document / ShadowRoot -> style 要素
   let styleRefs = [];
@@ -116,8 +178,47 @@
     return anchor;
   }
 
+  // 訳を入れた記録があるか（テキストノードの分割・目印は見た目を変えないので数えない）
   function hasRecords() {
-    return records.some((r) => !r.dead);
+    return records.some((r) => !r.dead && r.kind !== "split" && r.kind !== "mark");
+  }
+
+  // --- 文章の <pre> の準備（段落の境目でテキストノードを分ける・長い <pre> の段落に目印を置く）---
+
+  function splitText(node, offset) {
+    if (!node || node.nodeType !== 3 || !node.parentNode || offset <= 0 || offset >= node.nodeValue.length) return null;
+    return mutate(() => {
+      const right = node.splitText(offset);
+      records.push({ kind: "split", leftRef: new WeakRef(node), rightRef: new WeakRef(right) });
+      return right;
+    });
+  }
+
+  function insertProseMark(pre, before) {
+    if (!pre || !before || before.parentNode !== pre) return null;
+    return mutate(() => {
+      const doc = pre.ownerDocument || document;
+      const mark = doc.createElement("span");
+      mark.className = PROSE_MARK_CLASS;
+      mark.setAttribute("aria-hidden", "true");
+      ownElements.add(mark);
+      proseMarks.add(mark);
+      pre.insertBefore(mark, before);
+      records.push({ kind: "mark", ref: new WeakRef(mark) });
+      return mark;
+    });
+  }
+
+  function isProseMark(el) {
+    return proseMarks.has(el);
+  }
+
+  // 置換モードで空にした原文テキストノードの元の文字（段落の区切りを訳す前と同じに保つため）
+  function proseOriginal(node) {
+    const rec = owners.get(node);
+    if (!rec || rec.dead || !rec.hidden) return null;
+    const h = rec.hidden.find((x) => x.ref.deref() === node);
+    return h && node.nodeValue === "" ? h.original : null;
   }
 
   // --- 記録 ---
@@ -185,8 +286,8 @@
     if (!el || el.nodeType !== 1) return;
     const tag = el.localName;
     if (tag === "html" || tag === "body") return;
-    if (TF.baseLang(el.getAttribute("lang")) === "ja") return;
-    claimAttr(el, "lang", "ja");
+    if (TF.baseLang(el.getAttribute("lang")) === targetLang) return;
+    claimAttr(el, "lang", targetLang);
   }
 
   function addOriginalTitle(host, original, translated) {
@@ -231,13 +332,57 @@
     if (!style) {
       style = doc.createElement("style");
       style.id = C.STYLE_ELEMENT_ID;
-      style.textContent = STYLE_TEXT;
+      style.textContent = styleText();
       ownElements.add(style);
       styleByRoot.set(root, style);
       styleRefs.push(new WeakRef(style));
     }
     const parent = root.nodeType === 9 ? root.head || root.documentElement : root;
     if (parent) parent.appendChild(style);
+  }
+
+  // 挿入済みのすべての style 要素（文書・Shadow DOM）を今の設定に合わせる
+  function refreshStyles() {
+    const text = styleText();
+    mutate(() => {
+      for (const ref of styleRefs) {
+        const style = ref.deref();
+        if (style && style.textContent !== text) style.textContent = text;
+      }
+    });
+  }
+
+  // 翻訳を始めるときに、このページでの対訳の見た目と翻訳先の言語を設定する
+  function configure(opts = {}) {
+    const nextStyle = Object.prototype.hasOwnProperty.call(C.BILINGUAL_STYLES, opts.bilingualStyle) ? opts.bilingualStyle : "standard";
+    const nextTarget = Object.prototype.hasOwnProperty.call(C.TARGET_LANGS, opts.targetLang) ? opts.targetLang : C.DEFAULT_TARGET_LANG;
+    const changed = nextStyle !== bilingualStyle;
+    bilingualStyle = nextStyle;
+    targetLang = nextTarget;
+    if (changed) refreshStyles();
+  }
+
+  // 対訳の訳文を隠す／表示する（再翻訳しない）
+  function setBilingualHidden(hidden) {
+    const next = Boolean(hidden);
+    if (next === bilingualHidden) return;
+    bilingualHidden = next;
+    refreshStyles();
+  }
+
+  function isBilingualHidden() {
+    return bilingualHidden;
+  }
+
+  // 表示中（ページに残っている）の対訳の数
+  function bilingualCount() {
+    let n = 0;
+    for (const rec of records) {
+      if (rec.kind !== "bilingual" || rec.dead || !rec.spanRef || rec.replace) continue;
+      const span = rec.spanRef.deref();
+      if (span && span.isConnected) n++;
+    }
+    return n;
   }
 
   // --- 収集時からの変化の確認（B-05: 古い原文の訳で上書きしない）---
@@ -484,12 +629,17 @@
     }
     if (style.position === "absolute" || style.position === "fixed" || style.position === "sticky") return false;
     let parentDisplay = "block";
+    let parentDirection = "row";
     try {
-      parentDisplay = getComputedStyle(container.parentElement).display;
+      const ps = getComputedStyle(container.parentElement);
+      parentDisplay = ps.display;
+      parentDirection = ps.flexDirection;
     } catch {
       /* 既定値のまま */
     }
-    if (/flex|grid|table|contents|ruby/.test(parentDisplay)) return false;
+    // 縦並び（column）の flex の中なら、直後に置いても縦に積まれるだけでレイアウトを崩さない
+    const parentColumnFlex = /flex/.test(parentDisplay) && parentDirection === "column";
+    if (!parentColumnFlex && /flex|grid|table|contents|ruby/.test(parentDisplay)) return false;
     return /flex|grid/.test(display);
   }
 
@@ -529,18 +679,46 @@
     rec.dead = true;
     const span = rec.spanRef && rec.spanRef.deref();
     if (span && span.parentNode) span.remove();
+    // 置換モードで空にした文章の <pre> の原文を戻す（サイト側が書き換えた文字はそのまま）
+    for (const h of rec.hidden || []) {
+      const node = h.ref.deref();
+      if (node && node.nodeValue === "") node.nodeValue = h.original;
+    }
     for (const ref of rec.sourceRefs) {
       const node = ref.deref();
       if (node && owners.get(node) === rec) owners.delete(node);
     }
   }
 
-  function applyBilingual(unit, translated) {
-    const text = String(translated)
+  function cleanBlockText(translated) {
+    return String(translated)
       .split("\n")
       .map((line) => line.replace(/\s+/g, " ").trim())
       .filter(Boolean)
       .join("\n");
+  }
+
+  // 文章の <pre> の訳文を段落の字下げにそろえる（等幅の字下げの幅を測って余白にする）
+  function alignProse(span, unit) {
+    const first = unit.first;
+    const n = unit.proseIndent || 0;
+    if (!n || !first || first.nodeType !== 3) return;
+    const lead = (first.nodeValue.match(/^ */) || [""])[0].length;
+    const k = Math.min(n, lead);
+    if (!k) return;
+    try {
+      const range = (first.ownerDocument || document).createRange();
+      range.setStart(first, 0);
+      range.setEnd(first, k);
+      const w = range.getBoundingClientRect().width;
+      if (w > 0 && w < 400) span.style.setProperty("margin-inline-start", `${Math.round(w)}px`, "important");
+    } catch {
+      /* 測れなければ字下げしない */
+    }
+  }
+
+  function applyBilingual(unit, translated) {
+    const text = cleanBlockText(translated);
     if (!text) return STATUS.EMPTY;
     for (const old of unit.supersedes || []) dropBilingual(old);
     const rec = { kind: "bilingual", spanRef: null, sourceRefs: [], anchorRef: new WeakRef(unit.anchor) };
@@ -549,10 +727,11 @@
       const doc = unit.anchor.ownerDocument || document;
       const span = doc.createElement("span");
       span.className = BILINGUAL_CLASS;
-      span.setAttribute("lang", "ja");
+      span.setAttribute("lang", targetLang);
       span.setAttribute("translate", "no"); // 他の翻訳機能による二重翻訳を防ぐ
       span.textContent = text;
       ownElements.add(span);
+      if (unit.prose) alignProse(span, unit);
       placeBilingual(span, unit);
       ensureStyle(span.getRootNode());
       rec.spanRef = new WeakRef(span);
@@ -564,6 +743,45 @@
     }
     records.push(rec);
     return same ? STATUS.SAME : STATUS.APPLIED;
+  }
+
+  // 文章の <pre> の段落（置換モード）: 折り返し済みの等幅の行に訳文を流し込むと崩れるため、
+  // 段落の原文の文字を空にして（要素は残すのでページ内リンクの移動先は消えない）、訳文を段落の位置に入れる
+  function applyProseReplace(unit, translated) {
+    const text = cleanBlockText(translated);
+    if (!text) return STATUS.EMPTY;
+    for (const old of unit.supersedes || []) dropBilingual(old);
+    const doc = unit.anchor.ownerDocument || document;
+    const span = doc.createElement("span");
+    span.className = PROSE_CLASS;
+    span.setAttribute("lang", targetLang);
+    span.setAttribute("translate", "no");
+    span.textContent = text;
+    ownElements.add(span);
+    alignProse(span, unit); // 原文を空にする前に字下げを測る
+    const rec = {
+      kind: "bilingual",
+      replace: true,
+      spanRef: new WeakRef(span),
+      sourceRefs: [],
+      hidden: [],
+      anchorRef: new WeakRef(unit.anchor)
+    };
+    for (const seg of unit.textSegs) {
+      const node = seg.node;
+      if (!node || node.nodeType !== 3) continue;
+      if (node.nodeValue) {
+        rec.hidden.push({ ref: new WeakRef(node), original: node.nodeValue });
+        node.nodeValue = "";
+      }
+      owners.set(node, rec);
+      rec.sourceRefs.push(new WeakRef(node));
+    }
+    placeBilingual(span, unit);
+    ensureStyle(span.getRootNode());
+    spanRecords.set(span, rec);
+    records.push(rec);
+    return STATUS.APPLIED;
   }
 
   // --- 属性（option の label・placeholder・ボタンの value）---
@@ -629,7 +847,10 @@
     if (!unit.anchor || !unit.anchor.isConnected || !unit.container || !unit.container.isConnected) return false;
     if (COL.isInEditable(unit.anchor) || COL.isInEditable(unit.container)) return false;
     if (unit.container.nodeType === 1 && COL.isInsideExcluded(unit.container, ctx)) return false;
-    if (unit.anchor !== unit.container && COL.isInsideExcluded(unit.anchor, ctx)) return false;
+    // 長い文章の <pre> の目印（拡張の要素）は除外の判定に使わない（目印の親の <pre> で判定する）
+    const anchor = proseMarks.has(unit.anchor) ? unit.anchor.parentElement : unit.anchor;
+    if (!anchor) return false;
+    if (anchor !== unit.container && COL.isInsideExcluded(anchor, ctx)) return false;
     if (unit.format === "single") {
       const n = unit.targetSeg && unit.targetSeg.node;
       return Boolean(n && !COL.isInEditable(n) && !COL.isInsideExcluded(n, ctx));
@@ -655,6 +876,7 @@
       if (!runIntact(unit)) return STATUS.STALE;
 
       if (unit.applyMode === "bilingual") return applyBilingual(unit, translated);
+      if (unit.prose) return applyProseReplace(unit, translated);
 
       const status = unit.format === "markup" ? applyMarkup(unit, translated) : applySingle(unit, translated);
       if (status === STATUS.APPLIED) {
@@ -727,6 +949,7 @@
   // 翻訳後に編集可能になった領域（インライン編集の開始など）は原文に戻す（B-01 / CR-10: 順序記録も逆順で戻す）
   function restoreWithin(root) {
     if (!root || typeof root.contains !== "function") return 0;
+    const inRoot = (n) => Boolean(n && (n === root || root.contains(n)));
     let restored = 0;
     mutate(() => {
       for (let i = records.length - 1; i >= 0; i--) {
@@ -734,7 +957,7 @@
         if (rec.dead) continue;
         if (rec.kind === "order") {
           const parent = rec.parentRef.deref();
-          if (!parent || (parent !== root && !root.contains(parent))) continue;
+          if (!inRoot(parent)) continue;
           try {
             restoreRecord(rec);
           } catch (err) {
@@ -744,11 +967,13 @@
           restored++;
           continue;
         }
-        const node =
+        const matched =
           rec.kind === "bilingual"
-            ? (rec.spanRef && rec.spanRef.deref()) || (rec.sourceRefs[0] && rec.sourceRefs[0].deref())
-            : rec.ref.deref();
-        if (!node || (node !== root && !root.contains(node))) continue;
+            ? inRoot(rec.spanRef && rec.spanRef.deref()) || rec.sourceRefs.some((r) => inRoot(r.deref()))
+            : rec.kind === "split"
+              ? inRoot(rec.leftRef.deref()) || inRoot(rec.rightRef.deref())
+              : inRoot(rec.ref.deref());
+        if (!matched) continue;
         try {
           restoreRecord(rec);
         } catch (err) {
@@ -756,7 +981,8 @@
         }
         rec.dead = true;
         if (rec.kind === "attr") {
-          const map = attrOwners.get(node);
+          const el = rec.ref.deref();
+          const map = el && attrOwners.get(el);
           if (map && map.get(rec.attr) === rec) map.delete(rec.attr);
         }
         restored++;
@@ -819,6 +1045,17 @@
       }
     } else if (rec.kind === "bilingual") {
       dropBilingual(rec);
+    } else if (rec.kind === "split") {
+      // 文章の <pre> で分けたテキストノードを結合し直す（間にサイト側のノードが入った場合は分けたままにする）
+      const left = rec.leftRef.deref();
+      const right = rec.rightRef.deref();
+      if (left && right && left.parentNode && left.nextSibling === right) {
+        left.appendData(right.nodeValue);
+        right.remove();
+      }
+    } else if (rec.kind === "mark") {
+      const mark = rec.ref.deref();
+      if (mark && mark.parentNode) mark.remove();
     } else if (rec.kind === "attr") {
       const el = rec.ref.deref();
       if (!el) return;
@@ -853,10 +1090,12 @@
     owners = new WeakMap();
     attrOwners = new WeakMap();
     ownElements = new WeakSet();
+    proseMarks = new WeakSet();
     spanRecords = new WeakMap();
     styleByRoot = new WeakMap();
     styleRefs = [];
     churn = new WeakMap();
+    bilingualHidden = false; // 次の翻訳は訳文を表示した状態から始める
   }
 
   // ページが捨てたノードの記録を取り除く（B-18）。ノードは WeakRef で持つため GC を妨げない
@@ -864,6 +1103,7 @@
     records = records.filter((rec) => {
       if (rec.kind === "order") return Boolean(rec.parentRef.deref());
       if (rec.dead) return false;
+      if (rec.kind === "split") return Boolean(rec.leftRef.deref() && rec.rightRef.deref());
       if (rec.kind === "bilingual") {
         return Boolean((rec.spanRef && rec.spanRef.deref()) || rec.sourceRefs.some((r) => r.deref()));
       }
@@ -876,6 +1116,10 @@
     STATUS,
     setObserverHooks,
     mutate,
+    splitText,
+    insertProseMark,
+    isProseMark,
+    proseOriginal,
     applyUnit,
     runIntact,
     currentAttrText,
@@ -891,6 +1135,10 @@
     noteSourceRemoved,
     restoreWithin,
     restoreAll,
-    purge
+    purge,
+    configure,
+    setBilingualHidden,
+    isBilingualHidden,
+    bilingualCount
   });
 })(globalThis);

@@ -1,0 +1,22 @@
+{
+  "extName": {
+    "message": "Simple JP Translator",
+    "description": "Extension name shown in Chrome and the Chrome Web Store."
+  },
+  "extDescription": {
+    "message": "Read web pages in Japanese side by side with the original. Free on-device Chrome built-in AI (no API key); Gemini/DeepL optional.",
+    "description": "Short description (max 132 characters)."
+  },
+  "actionTitle": {
+    "message": "Simple JP Translator",
+    "description": "Tooltip of the toolbar button."
+  },
+  "commandToggleTranslation": {
+    "message": "Translate this page into Japanese / restore the original",
+    "description": "Keyboard shortcut description."
+  },
+  "commandToggleBilingual": {
+    "message": "Hide / show the Japanese translations (bilingual mode)",
+    "description": "Keyboard shortcut description."
+  }
+}

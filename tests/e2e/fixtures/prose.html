@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Prose pre fixture</title>
+<style>
+  body { margin: 8px; }
+  pre { font-family: monospace; font-size: 13px; }
+</style>
+</head>
+<body>
+<pre class="newpage" id="page-1"><span class="grey">RFC 9999                 Example Widget Protocol                June 2026</span>
+
+
+<span class="h2"><a class="selflink" id="section-1" href="#section-1">1</a>.  Introduction</span>
+
+   The Example Widget Protocol (EWP) is a simple request and response
+   protocol for exchanging widget descriptions between cooperating
+   systems.  It is described in <a href="#ref-WIDGET">[WIDGET]</a> and is used here only as
+   a test document.
+
+   The following rule defines the syntax of a widget name:
+
+      widget-name = 1*( ALPHA / DIGIT / "-" )
+
+   Implementations that receive a widget name which does not match this
+   rule MUST reject the request and SHOULD report the error to the
+
+<span class="grey">Example                      Standards Track                    [Page 1]</span></pre>
+<hr class="noprint"><pre class="newpage" id="page-2"><span class="grey">RFC 9999                 Example Widget Protocol                June 2026</span>
+
+
+   sender in a diagnostic message.
+
+<span class="h2"><a class="selflink" id="section-2" href="#section-2">2</a>.  Message Format</span>
+
+   Every message consists of a start line, zero or more header fields,
+   an empty line, and an optional body.  Senders SHOULD NOT generate
+   header fields that are not defined by this specification.
+
+<span class="grey">Example                      Standards Track                    [Page 2]</span></pre>
+<hr class="noprint"><pre class="newpage" id="page-3"><span class="grey">RFC 9999                 Example Widget Protocol                June 2026</span>
+
+
+   The widget header is laid out as shown in the figure below, and the
+   fields are defined by the rules that follow the figure.
+
+      widget-header = version flags length checksum identifier
+      version = 4BIT
+      flags = 5BIT
+      length = 12BIT
+      checksum = 11BIT
+      identifier = 32BIT
+
+<span class="grey">Example                      Standards Track                    [Page 3]</span></pre>
+<h2 id="code-title">Code samples</h2>
+<pre id="code-1"><code>// Fetch the widget list from the server and print every widget name
+fetch("/widgets").then((r) => r.json());</code></pre>
+<pre class="lang-text" id="code-2">This paragraph is inside a pre that the site marked as a code block,
+so the translator must leave every line of it exactly as it is.</pre>
+<pre id="code-3"># Compute the checksum of the buffer and return it to the caller so that
+# the result can be compared with the value stored in the header.
+
+def checksum(buf):
+    total = 0
+    for b in buf:
+        total += b
+    return total &amp; 0xff</pre>
+<div class="highlight"><pre id="code-4">This text sits in a highlighted block of a documentation site and
+must not be translated because the wrapper marks it as code.</pre></div>
+<p id="after">A regular paragraph after the preformatted blocks.</p>
+</body>
+</html>

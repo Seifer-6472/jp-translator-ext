@@ -9,18 +9,25 @@
 
   const C = global.SJT_CONFIG;
   const TF = SJT.textFilter;
+  const PR = SJT.prose;
 
   const SVG_NS = "http://www.w3.org/2000/svg";
   const MATHML_NS = "http://www.w3.org/1998/Math/MathML";
 
-  const CAT = Object.freeze({ SKIP: 0, INLINE: 1, BLOCK: 2, ATOMIC: 3, OPAQUE: 4, KEEP: 5, BR: 6 });
+  const CAT = Object.freeze({ SKIP: 0, INLINE: 1, BLOCK: 2, ATOMIC: 3, OPAQUE: 4, KEEP: 5, BR: 6, PROSE: 7 });
 
-  // 描画されない・翻訳しない要素（pre はコードブロックとして訳さない）
+  // 描画されない・翻訳しない要素（xmp 等の古い整形済みテキストも訳さない。pre は下の「文章の pre」だけを訳す）
   const NON_RENDERED_TAGS = new Set([
     "script", "style", "noscript", "template", "head", "title", "meta", "link", "base",
     "datalist", "source", "track", "param", "wbr", "map", "area", "option", "optgroup",
-    "pre", "xmp", "listing", "plaintext"
+    "xmp", "listing", "plaintext"
   ]);
+  // <pre> はコードとして訳さないのが基本。コードの目印（code 要素・ハイライト用のクラス）がない <pre> だけを
+  // 「文章の pre」の候補にし、中身を段落ごとに判定する（古い RFC・プレーンテキストの文書: prose.js）
+  const PRE_CODE_CHILD_SELECTOR = "code, kbd, samp, var, tt, pre, textarea, input, select, button, table, ul, ol, dl, div, p, section, article";
+  const RE_CODE_CLASS = /code|highlight|hljs|prettyprint|prism|shiki|syntax|brush|\blang(?:uage)?-|console|terminal|shell|\bdiff\b|linenums|artwork|art-text|diagram|ascii/i;
+  const RE_HEADING_CLASS = /(?:^|\s)h[1-6](?:\s|$)/;
+  const PROSE_TALL_VIEWPORTS = 1.5; // これより高い <pre> は段落ごとに目印を置き、近づいた段落から訳す
   // 中に文章を持たない（または専用処理する）置換要素。文中では位置だけを保つ
   const REPLACED_TAGS = new Set([
     "img", "input", "select", "textarea", "canvas", "video", "audio", "iframe", "frame",
@@ -178,6 +185,22 @@
     return ns === SVG_NS || ns === MATHML_NS;
   }
 
+  function hasCodeHint(el) {
+    const cls = el.getAttribute("class") || "";
+    return RE_CODE_CLASS.test(cls) || el.hasAttribute("data-lang") || el.hasAttribute("data-language");
+  }
+
+  // 文章の <pre> の候補か（構造だけを見る安い判定。段落の中身の判定は processProse で行う）
+  function isProseCandidate(pre) {
+    if (!pre || pre.localName !== "pre" || shadowRootOf(pre)) return false;
+    if (pre.querySelector(PRE_CODE_CHILD_SELECTOR)) return false;
+    for (let el = pre, depth = 0; el && depth < 4; el = el.parentElement, depth++) {
+      if (el.localName === "body" || el.localName === "html") break;
+      if (hasCodeHint(el)) return false;
+    }
+    return true;
+  }
+
   function categorize(el, ctx) {
     // SVG / MathML はタグ名が小文字になるため名前空間で判定する
     if (isForeign(el)) return isVisible(el, ctx) ? CAT.OPAQUE : CAT.SKIP;
@@ -187,6 +210,7 @@
     if (isHiddenByMarkup(el) || isEditableHost(el) || isScreenReaderOnly(el)) return CAT.SKIP;
     const display = displayOf(el, ctx);
     if (display === "none") return CAT.SKIP;
+    if (tag === "pre") return ctx.prose && !isNoTranslate(el) && isProseCandidate(el) ? CAT.PROSE : CAT.SKIP;
     if (tag === "br") return CAT.BR;
     if (REPLACED_TAGS.has(tag)) return isVisible(el, ctx) ? CAT.OPAQUE : CAT.SKIP;
     const inlineLevel = INLINE_DISPLAYS.has(display);
@@ -210,7 +234,7 @@
         if (c.nodeType !== 1) continue;
         if (isForeign(c)) continue;
         const tag = c.localName;
-        if (NON_RENDERED_TAGS.has(tag) || REPLACED_TAGS.has(tag)) continue;
+        if (NON_RENDERED_TAGS.has(tag) || REPLACED_TAGS.has(tag) || tag === "pre") continue;
         if (tag === "br") {
           out += " ";
           continue;
@@ -234,6 +258,7 @@
       if (isForeign(el)) return true;
       const tag = el.localName;
       if (NON_RENDERED_TAGS.has(tag) || KEEP_TAGS.has(tag) || REPLACED_TAGS.has(tag)) return true;
+      if (tag === "pre" && !isProseCandidate(el)) return true; // コードの <pre>
       if (ctx.isOwnElement(el)) return true;
       if (isHiddenByMarkup(el) || isEditableHost(el) || isNoTranslate(el) || isScreenReaderOnly(el)) return true;
       if (displayOf(el, ctx) === "none") return true;
@@ -275,7 +300,7 @@
 
   function normalizeBlockText(text) {
     return String(text)
-      .replace(/[ \t\r\f\v ]+/g, " ")
+      .replace(/[ \t\r\f\v\u00a0]+/g, " ")
       .replace(/ *\n */g, "\n")
       .replace(/\n{2,}/g, "\n")
       .trim();
@@ -546,13 +571,355 @@
         run.close(el);
         return;
       default:
+        // BLOCK と PROSE（文章の pre。queue から processProse で処理する）
         state.blockSeen = true;
         run.flush();
         queue.push(el);
     }
   }
 
+  // --- 文章の <pre>（古い RFC・プレーンテキストの文書）---
+  // 直下の子ノードを 1 つの文字列に並べ、空行で段落に分ける。訳す段落の境目ではテキストノードを分け（復元時に結合し直す）、
+  // 段落ごとに format: "plain" の単位を作る。訳文は段落の最後の行の直後に入れる（dom-apply）。
+  // 改ページ（ページのヘッダー・フッターや <pre> の切れ目）で分かれた段落は 1 つの単位にまとめる。
+
+  // <pre> 内の要素から、非表示・編集可能・翻訳禁止・SR 専用の子孫を除いた可視テキストだけを抽出する（CR-01 / B-01）
+  function proseElementText(el, ctx) {
+    let out = "";
+    const walkNode = (c) => {
+      if (c.nodeType === 3) {
+        const hidden = ctx.proseOriginal(c);
+        if (hidden !== null) out += hidden;
+        else if (c.nodeValue && isTextRendered(c, ctx)) out += c.nodeValue;
+        return;
+      }
+      if (c.nodeType !== 1) return;
+      if (isForeign(c)) return;
+      const tag = c.localName;
+      if (NON_RENDERED_TAGS.has(tag) || REPLACED_TAGS.has(tag) || tag === "pre") return;
+      if (ctx.isOwnElement(c) || isHiddenByMarkup(c) || isEditableHost(c) || isScreenReaderOnly(c)) return;
+      if (displayOf(c, ctx) === "none") return;
+      if (tag === "br") {
+        out += "\n";
+        return;
+      }
+      if (isNoTranslate(c)) {
+        if (isVisible(c, ctx)) out += " ";
+        return;
+      }
+      for (let child = c.firstChild; child; child = child.nextSibling) walkNode(child);
+    };
+    walkNode(el);
+    return out;
+  }
+
+  // 直下の子ノードの並び。拡張が挿入した要素（対訳・目印）は文字に含めず、目印は次の子ノードに結び付ける
+  function proseSegments(pre, ctx) {
+    const segs = [];
+    let text = "";
+    let mark = null;
+    for (let n = pre.firstChild; n; n = n.nextSibling) {
+      if (n.nodeType === 1 && ctx.isOwnElement(n)) {
+        if (ctx.isProseMark(n)) mark = n;
+        continue;
+      }
+      // 置換モードで空にした原文は、元の文字で数える（段落の区切りが訳す前と変わらないように）
+      const hidden = n.nodeType === 3 ? ctx.proseOriginal(n) : null;
+      const t = n.nodeType === 3 ? (hidden !== null ? hidden : n.nodeValue) : n.nodeType === 1 ? proseElementText(n, ctx) : "";
+      segs.push({ node: n, start: text.length, end: text.length + t.length, mark });
+      mark = null;
+      text += t;
+    }
+    return { text, segs };
+  }
+
+  function segIndexAt(segs, pos) {
+    let lo = 0;
+    let hi = segs.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const s = segs[mid];
+      if (pos < s.start) hi = mid - 1;
+      else if (pos >= s.end && !(s.start === s.end && pos === s.start)) lo = mid + 1;
+      else return mid;
+    }
+    return -1;
+  }
+
+  // その位置で分けられるか（テキストノードの中か、子ノードの境目）
+  function canCutAt(segs, pos) {
+    const i = segIndexAt(segs, pos);
+    if (i < 0) return true;
+    const s = segs[i];
+    return pos === s.start || pos === s.end || s.node.nodeType === 3;
+  }
+
+  function headingHint(segs, chunk, text) {
+    let host = null;
+    for (const s of segs) {
+      if (s.end <= chunk.start || s.start >= chunk.end) continue;
+      const part = text.slice(Math.max(s.start, chunk.start), Math.min(s.end, chunk.end));
+      if (!/\S/.test(part)) continue;
+      if (s.node.nodeType !== 1 || host) return false;
+      host = s.node;
+    }
+    return Boolean(host && RE_HEADING_CLASS.test(host.getAttribute("class") || ""));
+  }
+
+  // <pre> の段落の判定（走査ごとにキャッシュ）。doc: <pre> 単独で見て文章が中心か
+  function classifyPre(pre, ctx) {
+    if (ctx.proseRaw.has(pre)) return ctx.proseRaw.get(pre);
+    let result = null;
+    if (isProseCandidate(pre)) {
+      const { text, segs } = proseSegments(pre, ctx);
+      if (/\S/.test(text)) {
+        const chunks = PR.findChunks(text, (pos) => canCutAt(segs, pos)).map((c) => {
+          const t = text.slice(c.start, c.end);
+          return { ...c, text: t, ...PR.classify(t, { heading: headingHint(segs, c, text) }) };
+        });
+        result = { pre, chunks, doc: PR.isProseDocument(chunks) };
+      }
+    }
+    ctx.proseRaw.set(pre, result);
+    return result;
+  }
+
+  // 訳す <pre> の段落（訳さない <pre> は null）。文章が中心の <pre> に加えて、ページごとに <pre> が分かれた文書
+  // （rfc-editor / datatracker の pre.newpage）では、図や表が多いページでも、隣のページが文章の文書なら文章の段落を訳す
+  function analyzeProse(pre, ctx) {
+    if (ctx.proseCache.has(pre)) return ctx.proseCache.get(pre);
+    const raw = classifyPre(pre, ctx);
+    let result = null;
+    if (raw && (raw.doc || (raw.chunks.some((c) => PR.isTranslatable(c.type)) && pageOfDocument(pre, ctx)))) {
+      result = { pre, chunks: raw.chunks };
+    }
+    ctx.proseCache.set(pre, result);
+    return result;
+  }
+
+  // 同じ class（空でない）の隣の <pre> が、単独で文章の文書と判定されるか（ページの続きとみなす）
+  function pageOfDocument(pre, ctx) {
+    const cls = (pre.getAttribute("class") || "").trim();
+    if (!cls) return false;
+    for (const dir of [-1, 1]) {
+      const other = adjacentPre(pre, dir);
+      if (!other || (other.getAttribute("class") || "").trim() !== cls) continue;
+      const raw = classifyPre(other, ctx);
+      if (raw && raw.doc) return true;
+    }
+    return false;
+  }
+
+  // 改ページで隣り合う <pre>（間の <hr> は飛ばす）
+  function adjacentPre(pre, dir) {
+    let el = pre;
+    for (let i = 0; i < 3; i++) {
+      el = dir < 0 ? el.previousElementSibling : el.nextElementSibling;
+      if (!el) return null;
+      if (el.localName === "pre") return el;
+      if (el.localName !== "hr" && el.localName !== "br") return null;
+    }
+    return null;
+  }
+
+  // 前後がページの飾り（furniture）だけの、最初／最後の訳す段落
+  function edgeChunk(layout, fromEnd) {
+    const list = fromEnd ? layout.chunks.slice().reverse() : layout.chunks;
+    let sawFurniture = false;
+    for (const c of list) {
+      if (c.type === "furniture") {
+        sawFurniture = true;
+        continue;
+      }
+      return PR.isTranslatable(c.type) && sawFurniture ? c : null;
+    }
+    return null;
+  }
+
+  // 段落どうしの結合: 同じ <pre> の中（間にページの飾りだけがある）と、隣の <pre> との間
+  function proseGroups(layout, ctx) {
+    const groups = [];
+    let last = null; // 直前の訳す段落のグループ
+    let furnitureSince = false;
+    for (const c of layout.chunks) {
+      if (c.type === "furniture") {
+        furnitureSince = true;
+        continue;
+      }
+      if (!PR.isTranslatable(c.type)) {
+        last = null;
+        continue;
+      }
+      const prevChunk = last && last.parts[last.parts.length - 1].chunk;
+      if (last && furnitureSince && prevChunk.type === "prose" && c.type === "prose" && PR.continues(prevChunk.text, c.text)) {
+        last.parts.push({ pre: layout.pre, chunk: c });
+      } else {
+        last = { parts: [{ pre: layout.pre, chunk: c }] };
+        groups.push(last);
+      }
+      furnitureSince = false;
+    }
+    // 先頭の段落が前の <pre> の最後の段落の続きなら、前の <pre> の単位に含める（ここでは作らない）
+    const head = edgeChunk(layout, false);
+    if (head && head.type === "prose") {
+      const prev = adjacentPre(layout.pre, -1);
+      const prevLayout = prev && analyzeProse(prev, ctx);
+      const tail = prevLayout && edgeChunk(prevLayout, true);
+      if (tail && tail.type === "prose" && PR.continues(tail.text, head.text) && groups.length && groups[0].parts[0].chunk === head) {
+        groups.shift();
+      }
+    }
+    // 最後の段落の続きが次の <pre> の先頭にあれば、その段落も含める
+    const tail = edgeChunk(layout, true);
+    const lastGroup = groups[groups.length - 1];
+    if (tail && tail.type === "prose" && lastGroup && lastGroup.parts[lastGroup.parts.length - 1].chunk === tail) {
+      const next = adjacentPre(layout.pre, 1);
+      const nextLayout = next && analyzeProse(next, ctx);
+      const head2 = nextLayout && edgeChunk(nextLayout, false);
+      if (head2 && head2.type === "prose" && PR.continues(tail.text, head2.text)) lastGroup.parts.push({ pre: next, chunk: head2 });
+    }
+    return groups;
+  }
+
+  // 段落の境目でテキストノードを分ける（分けられなかった段落は訳さない）。分けた後の子ノードの並びを返す
+  function cutProse(pre, chunks, ctx) {
+    const cuts = new Set();
+    for (const c of chunks) {
+      cuts.add(c.start);
+      cuts.add(c.end);
+    }
+    let { segs } = proseSegments(pre, ctx);
+    const plan = [];
+    for (const pos of cuts) {
+      const i = segIndexAt(segs, pos);
+      if (i < 0) continue;
+      const s = segs[i];
+      if (pos > s.start && pos < s.end && s.node.nodeType === 3) plan.push({ node: s.node, offset: pos - s.start, pos });
+    }
+    if (plan.length) {
+      if (!ctx.splitText) return null;
+      // 同じテキストノードの中は後ろから分ける（前の位置がずれないように）
+      plan.sort((a, b) => b.pos - a.pos);
+      ctx.mutate(() => {
+        for (const p of plan) ctx.splitText(p.node, p.offset);
+      });
+      segs = proseSegments(pre, ctx).segs;
+    }
+    return segs;
+  }
+
+  // 段落に含まれる子ノード（文字を持たない要素・コメントは段落の内側にあるものだけ）
+  function chunkNodes(segs, chunk) {
+    const nodes = [];
+    let mark = null;
+    for (const s of segs) {
+      const inside = s.start === s.end ? s.start >= chunk.start && s.start < chunk.end : s.start >= chunk.start && s.end <= chunk.end;
+      if (!inside) continue;
+      if (nodes.length === 0) mark = s.mark;
+      nodes.push(s.node);
+    }
+    return { nodes, mark };
+  }
+
+  function preIsTall(pre) {
+    try {
+      return pre.getBoundingClientRect().height > viewportHeight() * PROSE_TALL_VIEWPORTS;
+    } catch {
+      return false;
+    }
+  }
+
+  // onlyMarks: 遅延翻訳で交差した目印だけを訳す（null なら <pre> 全体）
+  function processProse(pre, ctx, onlyMarks) {
+    const layout = analyzeProse(pre, ctx);
+    if (!layout) return;
+    if (ctx.isVolatile(pre)) {
+      ctx.deferredRoots.add(pre);
+      return;
+    }
+    const groups = proseGroups(layout, ctx);
+    if (groups.length === 0) return;
+    // 分ける位置は <pre> ごとにまとめる（隣の <pre> の先頭の段落を含む）
+    const byPre = new Map();
+    for (const g of groups) {
+      for (const p of g.parts) {
+        if (!byPre.has(p.pre)) byPre.set(p.pre, []);
+        byPre.get(p.pre).push(p.chunk);
+      }
+    }
+    const segsByPre = new Map();
+    for (const [p, chunks] of byPre) {
+      const segs = cutProse(p, chunks, ctx);
+      if (segs) segsByPre.set(p, segs);
+    }
+    const tall = ctx.lazy && Boolean(ctx.insertProseMark) && preIsTall(pre);
+    const langHint = langOf(pre, ctx);
+    for (const g of groups) {
+      const parts = [];
+      let ok = true;
+      for (const p of g.parts) {
+        const segs = segsByPre.get(p.pre);
+        const found = segs ? chunkNodes(segs, p.chunk) : null;
+        if (!found || found.nodes.length === 0) {
+          ok = false;
+          break;
+        }
+        parts.push({ ...p, ...found });
+      }
+      if (!ok) continue;
+      let mark = parts[0].mark;
+      if (onlyMarks && !(mark && onlyMarks.has(mark))) continue;
+      const unit = proseUnit(pre, parts, ctx, langHint);
+      if (!unit) continue;
+      if (tall && !mark) mark = ctx.insertProseMark(pre, parts[0].nodes[0]);
+      if (tall && mark) unit.anchor = mark;
+      ctx.units.push(unit);
+    }
+  }
+
+  function proseUnit(pre, parts, ctx, langHint) {
+    const state = { units: [], blockSeen: false, runs: 0 };
+    const queue = [];
+    const run = new RunBuilder(pre, ctx, state);
+    for (let pi = 0; pi < parts.length; pi++) {
+      if (pi > 0) run.addOpaque(pre, true);
+      for (const node of parts[pi].nodes) visit(node, run, ctx, queue, state);
+    }
+    // 段落の中にブロック要素があるものは扱わない（<hr> などは飾りの段落にしか現れない想定）
+    if (queue.length > 0 || state.blockSeen || !run.hasNew) return null;
+    const text = PR.unwrap(plainTextOf(run.root));
+    if (!text || !TF.shouldTranslateText(text, ctx.filter, langHint) || ctx.isFailedText(text)) return null;
+    const lastPart = parts[parts.length - 1];
+    const firstText = parts[0].chunk.text;
+    return {
+      kind: "run",
+      prose: true,
+      id: nextUnitId(),
+      container: lastPart.pre, // 訳文を入れる <pre>（改ページで分かれた段落は後半の <pre>）
+      anchor: pre,
+      group: "body",
+      applyMode: ctx.displayMode === "replace" ? "replace" : "bilingual",
+      langHint,
+      split: false,
+      first: parts[0].nodes[0],
+      last: lastPart.nodes[lastPart.nodes.length - 1],
+      proseNodes: parts.flatMap((p) => p.nodes),
+      proseIndent: (firstText.match(/^ */) || [""])[0].length,
+      root: run.root,
+      coversContainer: false,
+      priority: 1,
+      format: "plain",
+      text,
+      textSegs: run.textSegs,
+      supersedes: Array.from(run.ownedRecords)
+    };
+  }
+
   function processContainer(container, ctx, queue) {
+    if (container.nodeType === 1 && container.localName === "pre") {
+      if (ctx.prose) processProse(container, ctx, ctx.proseOnly.get(container) || null);
+      return;
+    }
     if (container.nodeType === 1) {
       const sr = shadowRootOf(container);
       if (sr && !ctx.shadowRoots.has(sr)) {
@@ -581,6 +948,17 @@
       isFailedText: opts.isFailedText || (() => false),
       isVolatile: opts.isVolatile || (() => false),
       noteHidden: opts.noteHidden || (() => {}),
+      // 文章の <pre>（prose: false で無効）。テキストノードを分ける・目印を置くのは dom-apply が記録して復元する
+      prose: opts.prose !== false,
+      lazy: Boolean(opts.lazy),
+      splitText: opts.splitText || null,
+      insertProseMark: opts.insertProseMark || null,
+      isProseMark: opts.isProseMark || (() => false),
+      proseOriginal: opts.proseOriginal || (() => null),
+      mutate: opts.mutate || ((fn) => fn()),
+      proseRaw: new WeakMap(),
+      proseCache: new WeakMap(),
+      proseOnly: new Map(),
       units: [],
       shadowRoots: new Set(),
       deferredRoots: new Set(),
@@ -701,6 +1079,19 @@
     const formScopes = [];
     for (const root of roots) {
       if (!root || !root.isConnected) continue;
+      // 長い文章の <pre> の目印（遅延翻訳で画面に近づいた段落）: その段落だけを走査する
+      if (root.nodeType === 1 && ctx.isProseMark(root)) {
+        const pre = root.parentElement;
+        if (!pre || isInsideExcluded(pre, ctx)) continue;
+        let only = ctx.proseOnly.get(pre);
+        if (!only) {
+          only = new Set();
+          ctx.proseOnly.set(pre, only);
+          queue.push(pre);
+        }
+        only.add(root);
+        continue;
+      }
       formScopes.push(root); // フォーム部品は部品ごとに対象外かを判定する
       if (root.nodeType === 1 && isInsideExcluded(root, ctx)) continue;
       if (root.nodeType === 11 && root.host && isInsideExcluded(root.host, ctx)) continue;
@@ -765,15 +1156,21 @@
     return out;
   }
 
-  // 言語判定用の見本（script/style/code を除いた先頭の文字列）
+  // 言語判定用の見本（script/style/code・コードの <pre> を除いた先頭の文字列）
   function sampleText(root, maxChars = 2000) {
     if (!root) return "";
+    const preCache = new Map();
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
       acceptNode(n) {
         const p = n.parentElement;
         if (!p) return NodeFilter.FILTER_REJECT;
         const tag = p.localName;
         if (NON_RENDERED_TAGS.has(tag) || KEEP_TAGS.has(tag)) return NodeFilter.FILTER_REJECT;
+        const pre = p.closest("pre");
+        if (pre) {
+          if (!preCache.has(pre)) preCache.set(pre, isProseCandidate(pre));
+          if (!preCache.get(pre)) return NodeFilter.FILTER_REJECT;
+        }
         return /\S/.test(n.nodeValue) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
       }
     });
@@ -800,6 +1197,7 @@
     isNoTranslate,
     isHiddenByMarkup,
     isEditableHost,
+    isProseCandidate,
     categorize,
     closestComposed,
     composedParent,

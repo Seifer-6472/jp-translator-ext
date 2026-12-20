@@ -1,9 +1,10 @@
-// DeepL API クライアント
+// プロバイダー: DeepL API（BYOK・DeepL に送信）
 (function (global) {
   "use strict";
   if (global.SJT_DEEPL) return;
 
   const C = global.SJT_CONFIG;
+  const LLM = global.SJT_LLM;
   const { ApiError, requestWithRetry, readErrorDetail } = global.SJT_HTTP;
 
   function httpError(status, detail) {
@@ -22,15 +23,16 @@
     return new ApiError("HTTP", `DeepL HTTP ${status}${suffix}`, { status });
   }
 
-  function isAbnormalLength(translation, source) {
-    return translation.length > Math.max(80, source.length * 4 + 40);
+  function targetCode(targetLang) {
+    const info = C.TARGET_LANGS[targetLang] || C.TARGET_LANGS[C.DEFAULT_TARGET_LANG];
+    return info.deepl;
   }
 
-  // params: { texts, format: "plain"|"markup", apiKey, beforeAttempt }
+  // params: { texts, format: "plain"|"markup", targetLang, apiKey, beforeAttempt }
   // format が markup のときは XML タグ処理を使う（<c> の中身は翻訳させない）
-  async function translate({ texts, format, apiKey, beforeAttempt }) {
+  async function translate({ texts, format, targetLang, apiKey, beforeAttempt }) {
     const attemptChars = texts.reduce((sum, t) => sum + t.length, 0);
-    const body = { text: texts, target_lang: "JA", show_billed_characters: true };
+    const body = { text: texts, target_lang: targetCode(targetLang), show_billed_characters: true };
     if (format === "markup") {
       body.tag_handling = "xml";
       body.ignore_tags = ["c"];
@@ -38,7 +40,7 @@
     const payload = JSON.stringify(body);
 
     const { res, gate } = await requestWithRetry(
-      (String(apiKey || "").trim().endsWith(":fx") ? C.ENDPOINTS.deeplFree : C.ENDPOINTS.deeplPro),
+      String(apiKey || "").trim().endsWith(":fx") ? C.ENDPOINTS.deeplFree : C.ENDPOINTS.deeplPro,
       (g) => {
         const key = String((g && g.apiKey) || apiKey || "").trim();
         return {
@@ -76,7 +78,7 @@
       const translations = list.map((item, i) => {
         if (item && Number.isFinite(item.billed_characters)) billedChars += item.billed_characters;
         const text = item && typeof item.text === "string" ? item.text : null;
-        return text && text.trim() && !isAbnormalLength(text, texts[i]) ? text : null;
+        return text && text.trim() && !LLM.isAbnormalLength(text, texts[i]) ? text : null;
       });
       if (gate) await gate.onSent({ apiCalls: 1, billedChars });
       return {
@@ -90,5 +92,27 @@
     }
   }
 
-  global.SJT_DEEPL = Object.freeze({ translate });
+  // --- プロバイダー契約（SJT_PROVIDERS）---
+
+  // ctx: { settings, blocked, hasPermission }
+  async function checkAvailability({ settings, blocked = false, hasPermission = null } = {}) {
+    const ST = global.SJT_SETTINGS;
+    if (!settings) return { status: "unavailable" };
+    if (blocked) return { status: "blocked" };
+    if (!ST.apiKeyFor(settings, "deepl")) return { status: "needs_key" };
+    if (!ST.hasConsent(settings, "deepl")) return { status: "needs_consent" };
+    const granted = hasPermission === null ? await ST.hasPermission("deepl", settings) : hasPermission;
+    return { status: granted ? "available" : "needs_permission" };
+  }
+
+  global.SJT_PROVIDERS.register({
+    id: "deepl",
+    capabilities: C.PROVIDERS.deepl,
+    checkAvailability,
+    translate: (req) =>
+      translate({ texts: req.texts, format: req.format, targetLang: req.targetLang, apiKey: req.apiKey, beforeAttempt: req.beforeAttempt }),
+    cacheNamespace: (req) => ["deepl", "v2", targetCode(req.targetLang), req.format].join("|")
+  });
+
+  global.SJT_DEEPL = Object.freeze({ translate, targetCode });
 })(globalThis);

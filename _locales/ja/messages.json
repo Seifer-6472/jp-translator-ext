@@ -1,0 +1,22 @@
+{
+  "extName": {
+    "message": "Simple JP Translator",
+    "description": "Chrome とウェブストアに表示する拡張機能名"
+  },
+  "extDescription": {
+    "message": "Webページを原文と日本語の対訳（並記）で読める翻訳拡張機能。Chrome内蔵AIでAPIキー不要・無料。Gemini / DeepL APIにも対応。",
+    "description": "短い説明（132 文字以内）"
+  },
+  "actionTitle": {
+    "message": "Simple JP Translator（日本語ページ翻訳）",
+    "description": "ツールバーのボタンのツールチップ"
+  },
+  "commandToggleTranslation": {
+    "message": "このページを翻訳する / 原文に戻す",
+    "description": "キーボードショートカットの説明"
+  },
+  "commandToggleBilingual": {
+    "message": "対訳の訳文を隠す / 表示する",
+    "description": "キーボードショートカットの説明"
+  }
+}

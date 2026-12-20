@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>プライバシーポリシー / Privacy Policy - Simple JP Translator</title>
+  <meta name="description" content="Simple JP Translator（Chrome 拡張機能）のプライバシーポリシー / Privacy policy of the Simple JP Translator Chrome extension." />
+  <style>
+    :root {
+      color-scheme: light dark;
+      --fg: #202124;
+      --muted: #5f6368;
+      --bg: #ffffff;
+      --line: #dadce0;
+      --soft: #f1f3f4;
+      --accent: #1a73e8;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --fg: #e8eaed;
+        --muted: #9aa0a6;
+        --bg: #202124;
+        --line: #5f6368;
+        --soft: #303134;
+        --accent: #8ab4f8;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px 16px 64px;
+      font-family: system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+      font-size: 16px;
+      line-height: 1.7;
+      color: var(--fg);
+      background: var(--bg);
+    }
+    main { max-width: 760px; margin: 0 auto; }
+    h1 { font-size: 1.6rem; line-height: 1.3; margin: 0 0 4px; }
+    h2 { font-size: 1.2rem; margin: 2em 0 0.5em; padding-bottom: 4px; border-bottom: 1px solid var(--line); }
+    p, ul { margin: 0.6em 0; }
+    ul { padding-left: 1.4em; }
+    li { margin: 0.2em 0; }
+    a { color: var(--accent); }
+    code { font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; font-size: 0.9em; background: var(--soft); padding: 1px 4px; border-radius: 4px; overflow-wrap: anywhere; }
+    .meta { color: var(--muted); font-size: 0.9rem; margin: 0; }
+    .lang-switch { display: flex; gap: 12px; margin: 16px 0 8px; font-size: 0.95rem; }
+    .table-wrap { overflow-x: auto; margin: 0.8em 0; }
+    table { border-collapse: collapse; width: 100%; font-size: 0.92rem; }
+    th, td { border: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: top; }
+    th { background: var(--soft); }
+    section.lang { padding-top: 8px; }
+    section.lang + section.lang { margin-top: 48px; border-top: 4px double var(--line); }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Simple JP Translator</h1>
+  <p class="meta">プライバシーポリシー / Privacy Policy ・ v3.1.0 ・ 2026-12-08</p>
+  <nav class="lang-switch" aria-label="Language">
+    <a href="#ja" hreflang="ja">日本語</a>
+    <a href="#en" hreflang="en">English</a>
+  </nav>
+
+  <!-- ===== 日本語 ===== -->
+  <section class="lang" id="ja" lang="ja">
+    <h2>1. 基本方針</h2>
+    <ul>
+      <li>開発者が運営するサーバーはありません。開発者が利用者のデータを受け取ることもありません。</li>
+      <li>アクセス解析・広告・トラッキングは行いません。利用者のデータを販売・譲渡することもありません。</li>
+      <li>本拡張機能は、利用者がポップアップの「翻訳する」かショートカット（既定は Alt+Shift+K）を操作したタブでだけ動作します。それ以外のページには何も読み込みません。</li>
+      <li>既定の翻訳エンジン（「自動」）は Chrome内蔵AI です。ページの文章は端末の外に送りません。</li>
+      <li>Gemini API / DeepL API は任意の機能です。利用者が自分の APIキーを設定し、送信に同意し、Chrome での通信を許可した場合にだけ使います。</li>
+    </ul>
+
+    <h2>2. 翻訳エンジンと送信先</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>エンジン</th><th>処理する場所</th><th>送信先</th></tr></thead>
+        <tbody>
+          <tr><td>Chrome内蔵AI（Translator API）</td><td>端末内</td><td>なし</td></tr>
+          <tr><td>Chrome内蔵AI・文脈重視（Prompt API / Gemini Nano）</td><td>端末内</td><td>なし</td></tr>
+          <tr><td>Gemini API（任意）</td><td>Google のサーバー</td><td><code>generativelanguage.googleapis.com</code></td></tr>
+          <tr><td>DeepL API（任意）</td><td>DeepL のサーバー</td><td>APIキーが無料版（末尾 <code>:fx</code>）なら <code>api-free.deepl.com</code>、それ以外は <code>api.deepl.com</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <ul>
+      <li><strong>Chrome内蔵AI</strong>: Chrome に組み込まれた AI で、端末内で翻訳します。初回だけ言語モデルのダウンロードが必要です。ダウンロードは利用者がボタンを押したときに Chrome が Google から行い、ページの文章は送りません。</li>
+      <li><strong>「自動」</strong>: まず Chrome内蔵AI を使います。内蔵AI が使えない部分と失敗した部分だけを、APIキーが設定され、送信に同意し、Chrome での通信を許可したエンジンに送ります。外部に送った場合は、結果の表示でそのことを知らせます。</li>
+      <li><strong>同意と通信の許可</strong>: Gemini と DeepL は、エンジンごとに初回の送信前に同意が必要です。同意すると、Chrome がその API への通信を許可するか確認します（インストール時には外部への通信の権限を求めません）。許可されなかった場合は送信せず、同意も保存しません。同意は設定ページでいつでも取り消せ、取り消すと通信の許可も返却します。</li>
+    </ul>
+
+    <h2>3. 言語の判定に使う情報</h2>
+    <p>翻訳の前に、ページの <code>lang</code> 属性と本文の冒頭（最大 2,000 文字）からページの言語を判定します。判定は端末内で行い（Chrome の LanguageDetector API）、外部には送りません。</p>
+
+    <h2>4. 外部 API に送る情報（Gemini / DeepL を使う場合だけ）</h2>
+    <p><strong>送るもの</strong></p>
+    <ul>
+      <li>翻訳する文章（表示されている本文、リンク・ボタン・メニューの文言、入力欄のプレースホルダー、選択肢のラベル）</li>
+      <li>文中のリンクや強調の位置を保つための番号付きタグ（置換モードのみ。リンク先の URL や属性の値は含めません）</li>
+      <li>コード片（<code>&lt;code&gt;</code> など。文脈として送りますが、翻訳はさせません）</li>
+      <li>Gemini の場合のみ、翻訳スタイルの指示と、利用者が入力した「追加指示」</li>
+      <li>各サービスの APIキー（HTTP ヘッダで送り、URL には含めません）</li>
+    </ul>
+    <p><strong>送らないもの</strong></p>
+    <ul>
+      <li>入力欄・テキストエリア・リッチテキストエディタなど、入力中や編集中の内容</li>
+      <li>非表示の要素、<code>translate="no"</code> や <code>.notranslate</code> が指定された要素、SVG の図や数式</li>
+      <li>ページの URL、Cookie、閲覧履歴</li>
+    </ul>
+    <p>送った文章は、送信先サービスの利用規約とプライバシーポリシーに従って扱われます。無料プランでは、送った内容がサービスの改善に使われる場合があります。機密情報を含むページでは外部エンジンを使わないでください。</p>
+
+    <h2>5. 外部への送信を制限する仕組み</h2>
+    <ul>
+      <li>送信の直前に毎回、同意・通信の許可・APIキー・除外サイトを確認します。</li>
+      <li>「外部APIに送信しないサイト」に登録したサイトとそのサブドメインでは、Gemini / DeepL に送信しません。</li>
+      <li>1 日の送信文字数の上限（既定は 200,000 文字）と、ページの変化やスクロールに合わせた自動翻訳の上限（1 分あたり 30,000 文字、1 回の翻訳開始から合計 150,000 文字）があります。</li>
+    </ul>
+
+    <h2>6. 端末内に保存する情報</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>内容</th><th>保存場所</th><th>保存期間</th></tr></thead>
+        <tbody>
+          <tr><td>設定（表示モード、エンジン、モデル名、翻訳スタイル、追加指示、除外サイト、上限、同意した日時など）</td><td><code>chrome.storage.local</code></td><td>変更・削除するか、拡張機能を削除するまで</td></tr>
+          <tr><td>APIキー（ページ側のスクリプトからは読めないよう、アクセスを拡張機能自身に限定）</td><td><code>chrome.storage.local</code></td><td>同上</td></tr>
+          <tr><td>利用量（外部 API への送信文字数・リクエスト数・トークン数・課金文字数、Chrome内蔵AI で処理した文字数）</td><td><code>chrome.storage.local</code></td><td>当日分と当月分のみ</td></tr>
+          <tr><td>翻訳キャッシュ（Gemini / DeepL / Chrome内蔵AI・文脈重視の訳文。キーは原文の SHA-256 ハッシュで、原文そのものは保存しません）</td><td>拡張機能の IndexedDB</td><td>最大 30 日。シークレットウィンドウでは保存しません。設定でオフにでき、いつでも削除できます</td></tr>
+          <tr><td>Gemini の思考設定（モデルごと）、送信の同意の確認中であることの目印</td><td><code>chrome.storage.session</code></td><td>ブラウザを閉じるまで（目印は最長 5 分）</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>7. ページへの変更</h2>
+    <p>翻訳結果を表示するために、表示中のページの内容をブラウザ上で変更します（置換モードでは文章の書き換え、対訳モードでは訳文の要素の追加）。整形済みテキスト（<code>&lt;pre&gt;</code>）の文書では、訳文の要素（置換モードでは <code>span.sjt-prose-trans</code>）や遅延翻訳用の目印（<code>span.sjt-prose-mark</code>）を挿入する場合があります。「原文に戻す」かページの再読み込みで完全に元に戻ります。入力欄・編集中の内容・フォームの送信値は変更しません。</p>
+
+    <h2>8. 権限とその用途</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>権限</th><th>用途</th></tr></thead>
+        <tbody>
+          <tr><td><code>activeTab</code></td><td>利用者が操作したタブにだけ、一時的にアクセスするため</td></tr>
+          <tr><td><code>scripting</code></td><td>操作したタブに翻訳用のスクリプトを読み込むため</td></tr>
+          <tr><td><code>storage</code></td><td>設定・APIキー・利用量を端末内に保存するため</td></tr>
+          <tr><td><code>optional_host_permissions</code>（上記の API の 3 ドメイン）</td><td>Gemini API / DeepL API に送信するため。送信に同意したときに、そのエンジンの送信先だけを求めます。同意を取り消すと返却します</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>9. データの削除</h2>
+    <ul>
+      <li>翻訳キャッシュ: 設定ページの「翻訳キャッシュをクリア」</li>
+      <li>送信への同意と通信の許可: 設定ページの各エンジンの「同意を取り消す」</li>
+      <li>APIキー: 設定ページの入力欄を空にする</li>
+      <li>すべてのデータ: 拡張機能を削除する（Chrome が拡張機能の保存データを削除します）</li>
+    </ul>
+
+    <h2>10. Chrome ウェブストアのポリシーへの準拠</h2>
+    <p>本拡張機能による利用者データの取り扱いは、Chrome ウェブストアのユーザーデータに関するポリシー（限定使用の要件を含む）に従います。利用者データは翻訳という単一の目的のためにだけ使い、第三者への販売・譲渡や、広告などの目的には使いません（利用者が選んだ外部 API に翻訳する文章を送る場合を除きます）。開発者を含め、人が利用者データを読むことはありません。</p>
+
+    <h2>11. お問い合わせ・変更</h2>
+    <p>お問い合わせは <a href="https://github.com/Seifer-6472/jp-translator-ext/issues">GitHub の Issues</a> で受け付けます。内容を変更した場合は、このページの版と日付を更新します。</p>
+  </section>
+
+  <!-- ===== English ===== -->
+  <section class="lang" id="en" lang="en">
+    <h2>1. Overview</h2>
+    <p>Simple JP Translator translates web pages into Japanese. Its interface is in Japanese; the labels in parentheses below are the ones shown in the extension.</p>
+    <ul>
+      <li>The developer runs no servers and never receives your data.</li>
+      <li>There is no analytics, advertising, or tracking. Your data is never sold or transferred.</li>
+      <li>The extension only runs in a tab where you click the translate button (翻訳する) in its popup or press its keyboard shortcut (Alt+Shift+K by default). Nothing is injected into any other page.</li>
+      <li>The default engine (自動, "Auto") is Chrome's built-in AI. Page text never leaves your device.</li>
+      <li>The Gemini API and the DeepL API are optional. They are used only after you enter your own API key, agree to send text to that service, and allow Chrome to connect to it.</li>
+    </ul>
+
+    <h2>2. Translation engines and where text is sent</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Engine</th><th>Where it runs</th><th>Destination</th></tr></thead>
+        <tbody>
+          <tr><td>Chrome built-in AI (Translator API)</td><td>On your device</td><td>None</td></tr>
+          <tr><td>Chrome built-in AI, context-aware (Prompt API / Gemini Nano)</td><td>On your device</td><td>None</td></tr>
+          <tr><td>Gemini API (optional)</td><td>Google's servers</td><td><code>generativelanguage.googleapis.com</code></td></tr>
+          <tr><td>DeepL API (optional)</td><td>DeepL's servers</td><td><code>api-free.deepl.com</code> for free keys (ending in <code>:fx</code>), otherwise <code>api.deepl.com</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <ul>
+      <li><strong>Chrome built-in AI</strong> translates on your device. A one-time language model download is required; Chrome downloads it from Google when you click the button. No page text is sent during the download.</li>
+      <li><strong>Auto (自動)</strong> uses Chrome's built-in AI first. Only the parts it cannot translate are sent to an external engine, and only if you have entered its API key, agreed to send text to it, and allowed Chrome to connect to it. The result tells you when text was sent externally.</li>
+      <li><strong>Consent and connection permission</strong>: Gemini and DeepL each require your consent before the first request. Chrome then asks you to allow the connection to that API (no network permission is requested at install time). If you decline, nothing is sent and the consent is not saved. You can revoke consent at any time on the options page, which also returns the connection permission to Chrome.</li>
+    </ul>
+
+    <h2>3. Language detection</h2>
+    <p>Before translating, the extension detects the page language from the page's <code>lang</code> attribute and the beginning of its text (up to 2,000 characters). Detection runs on your device (Chrome's LanguageDetector API); nothing is sent externally.</p>
+
+    <h2>4. What is sent to external APIs (only when you use Gemini or DeepL)</h2>
+    <p><strong>Sent</strong></p>
+    <ul>
+      <li>The text to translate: visible body text, link/button/menu labels, input placeholders, and option labels</li>
+      <li>Numbered tags that keep the position of links and emphasis (replace mode only; link URLs and attribute values are never included)</li>
+      <li>Code snippets (such as <code>&lt;code&gt;</code>) as context, which are not translated</li>
+      <li>For Gemini only: the translation style and any extra instruction you entered</li>
+      <li>Your API key for that service, sent in an HTTP header (never in the URL)</li>
+    </ul>
+    <p><strong>Never sent</strong></p>
+    <ul>
+      <li>Anything you are typing or editing (input fields, text areas, rich text editors)</li>
+      <li>Hidden elements, elements marked <code>translate="no"</code> or <code>.notranslate</code>, SVG graphics and math</li>
+      <li>Page URLs, cookies, and browsing history</li>
+    </ul>
+    <p>Text you send is handled under the terms and privacy policy of the destination service. On free plans, the service may use it to improve its products. Do not use external engines on pages with confidential information.</p>
+
+    <h2>5. Safeguards on external requests</h2>
+    <ul>
+      <li>Consent, connection permission, API key, and excluded sites are checked again right before every request.</li>
+      <li>Nothing is sent to Gemini or DeepL on sites (and their subdomains) you add to the list of sites never sent to external APIs (外部APIに送信しないサイト).</li>
+      <li>There is a daily character limit (200,000 by default) and a limit on automatic translation as the page changes or you scroll (30,000 characters per minute and 150,000 per translation run).</li>
+    </ul>
+
+    <h2>6. Data stored on your device</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Data</th><th>Location</th><th>Retention</th></tr></thead>
+        <tbody>
+          <tr><td>Settings (display mode, engine, model, style, extra instruction, excluded sites, limits, consent time, etc.)</td><td><code>chrome.storage.local</code></td><td>Until you change them or remove the extension</td></tr>
+          <tr><td>API keys (not readable by scripts running in web pages; access is limited to the extension itself)</td><td><code>chrome.storage.local</code></td><td>Same as above</td></tr>
+          <tr><td>Usage (characters and requests sent to external APIs, tokens, billed characters, characters processed by Chrome's built-in AI)</td><td><code>chrome.storage.local</code></td><td>Today and this month only</td></tr>
+          <tr><td>Translation cache (Gemini, DeepL, and context-aware built-in AI results; keys are SHA-256 hashes of the source text, which itself is not stored)</td><td>The extension's IndexedDB</td><td>Up to 30 days. Never written in incognito windows. Can be turned off or cleared at any time</td></tr>
+          <tr><td>Gemini thinking setting per model; a marker while a consent request is in progress</td><td><code>chrome.storage.session</code></td><td>Until the browser is closed (the marker lasts at most 5 minutes)</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>7. Changes to web pages</h2>
+    <p>To show translations, the extension changes the page as displayed in your browser (rewriting text in replace mode, adding translation elements in bilingual mode). For preformatted text documents (<code>&lt;pre&gt;</code>), it may also insert translation elements (<code>span.sjt-prose-trans</code> in replace mode) and lazy-translation markers (<code>span.sjt-prose-mark</code>). Restoring the original (原文に戻す) or reloading the page completely undoes all changes. Input fields, content being edited, and form values are never changed.</p>
+
+    <h2>8. Permissions</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Permission</th><th>Purpose</th></tr></thead>
+        <tbody>
+          <tr><td><code>activeTab</code></td><td>Temporary access to the tab you act on, and only that tab</td></tr>
+          <tr><td><code>scripting</code></td><td>Injecting the translation scripts into that tab</td></tr>
+          <tr><td><code>storage</code></td><td>Saving settings, API keys, and usage on your device</td></tr>
+          <tr><td><code>optional_host_permissions</code> (the three API domains above)</td><td>Sending text to the Gemini or DeepL API. Requested only for the engine you consent to, and returned when you revoke consent</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>9. Deleting your data</h2>
+    <ul>
+      <li>Translation cache: clear it (翻訳キャッシュをクリア) on the options page</li>
+      <li>Consent and connection permission: revoke it (同意を取り消す) for each engine on the options page</li>
+      <li>API keys: clear the fields on the options page</li>
+      <li>Everything: remove the extension (Chrome deletes its stored data)</li>
+    </ul>
+
+    <h2>10. Chrome Web Store policy compliance</h2>
+    <p>The use of user data by this extension adheres to the Chrome Web Store User Data Policy, including the Limited Use requirements. User data is used only for its single purpose, translation. It is never sold, transferred to third parties, or used for advertising or other purposes, except for sending text to the external API you choose. No human, including the developer, reads your data.</p>
+
+    <h2>11. Contact and changes</h2>
+    <p>Please contact us through <a href="https://github.com/Seifer-6472/jp-translator-ext/issues">GitHub Issues</a>. When this policy changes, the version and date at the top of this page are updated.</p>
+  </section>
+</main>
+</body>
+</html>

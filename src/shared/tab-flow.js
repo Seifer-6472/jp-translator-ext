@@ -1,4 +1,4 @@
-// タブへのオンデマンド注入と翻訳の開始・停止・復元（popup とキーボードショートカット用の service worker で共用）
+// タブへのオンデマンド注入と翻訳の開始・停止・復元・訳文の表示切り替え（popup とキーボードショートカット用の service worker で共用）
 (function (global) {
   "use strict";
   if (global.SJT_FLOW) return;
@@ -130,34 +130,30 @@
 
   let runSeq = 0;
 
-  // content script に渡す設定（API キーは含めない）
-  function buildSession(settings, url, runId = "") {
+  // content script に渡す設定（API キーは含めない）。実行する段の並びは content script が service worker に問い合わせる
+  // perms: { gemini: bool, deepl: bool }（外部 API への通信が Chrome で許可されているか。optional_host_permissions）
+  function buildSession(settings, url, runId = "", perms = null) {
     const host = ST.hostnameOf(url);
     const blocked = ST.isHostBlocked(host, ST.parseSiteList(settings.blockedSites));
     const engine = settings.engine;
-    const hasKey = (e) => Boolean(ST.apiKeyFor(settings, e));
 
     if (engine === "gemini" || engine === "deepl") {
       const label = C.ENGINES[engine].label;
       if (blocked) {
         throw new FlowError(
           "BLOCKED",
-          `このサイト（${host}）は「外部APIに送信しないサイト」に登録されています。内蔵AIを選ぶか、詳細設定で登録を外してください。`
+          `このサイト（${host}）は「外部APIに送信しないサイト」に登録されています。Chrome内蔵AIを選ぶか、設定ページで登録を外してください。`
         );
       }
-      if (!hasKey(engine)) throw new FlowError("NO_KEY", `${label} の APIキーが設定されていません。`);
+      if (!ST.apiKeyFor(settings, engine)) {
+        throw new FlowError("NO_KEY", `${label} の APIキーが設定されていません。設定ページで入力してください。`, { engine });
+      }
       if (!ST.hasConsent(settings, engine)) {
         throw new FlowError("CONSENT_REQUIRED", `${label} へ送信するには同意が必要です。`, { engine });
       }
-    }
-
-    let cloudEngines = [];
-    let unconsented = [];
-    if (engine === "auto" && !blocked) {
-      cloudEngines = ["gemini", "deepl"].filter((e) => hasKey(e) && ST.hasConsent(settings, e));
-      unconsented = ["gemini", "deepl"].filter((e) => hasKey(e) && !ST.hasConsent(settings, e));
-    } else if (engine === "gemini" || engine === "deepl") {
-      cloudEngines = [engine];
+      if (perms && perms[engine] === false) {
+        throw new FlowError("PERMISSION_REQUIRED", `${label} の API への通信を Chrome で許可する必要があります。`, { engine });
+      }
     }
 
     return {
@@ -165,16 +161,15 @@
       displayMode: settings.displayMode,
       engine,
       sourceLang: settings.sourceLang,
+      targetLang: settings.targetLang,
+      bilingualStyle: settings.bilingualStyle,
       geminiStyle: settings.geminiStyle,
       geminiModel: settings.geminiModel,
       geminiCustomPrompt: settings.geminiCustomPrompt,
       autoWatch: settings.autoWatch,
       lazyTranslate: settings.lazyTranslate,
       useCache: settings.useCache,
-      customSkipTerms: ST.parseSkipTerms(settings.customSkipTerms),
-      cloudEngines,
-      unconsentedEngines: unconsented,
-      externalBlocked: blocked
+      customSkipTerms: ST.parseSkipTerms(settings.customSkipTerms)
     };
   }
 
@@ -186,7 +181,8 @@
     if (restricted) throw new FlowError(restricted.code, restricted.message);
     const settings = await ST.load();
     const runId = Date.now().toString(36) + "-" + (++runSeq);
-    const session = buildSession(settings, url, runId);
+    const perms = settings.engine === "gemini" || settings.engine === "deepl" ? await ST.permissionStatus(settings) : null;
+    const session = buildSession(settings, url, runId, perms);
     const frameIds = await ensureInjected(tabId, url);
     return { frameIds, session, url };
   }
@@ -219,6 +215,8 @@
         code: (errFrame && errFrame.code) || "FAILED",
         error: (errFrame && errFrame.error) || "翻訳できませんでした。",
         engine: (errFrame && errFrame.engine) || null,
+        sourceLang: (errFrame && errFrame.sourceLang) || null,
+        downloadTarget: (errFrame && errFrame.downloadTarget) || null,
         frames: responses.length
       };
     }
@@ -291,12 +289,19 @@
 
   const STATUS_RANK = { translating: 5, paused: 4, partial: 3, translated: 2, error: 1, idle: 0 };
 
+  // 訳文の表示状態は全フレームの合計で返す（iframe 内の対訳も数える）
+  function withBilingual(status, list) {
+    if (!status) return status;
+    const count = list.reduce((s, x) => s + (Number(x.bilingualCount) || 0), 0);
+    return { ...status, bilingualCount: count, bilingualHidden: list.some((x) => x.bilingualHidden && x.bilingualCount > 0) };
+  }
+
   async function getStatus(tabId) {
     let mainStatus = null;
     try {
       mainStatus = await chrome.tabs.sendMessage(tabId, { type: "GET_STATUS" }, { frameId: 0 });
     } catch {
-      mainStatus = null;
+      /* 未注入のフレーム */
     }
     if (mainStatus && mainStatus.state === "translating") return mainStatus;
     // frameset 親や他フレームに paused / partial / translating 等があれば優先して集約する（CR-08 / CR-13）
@@ -307,11 +312,39 @@
       });
       const list = (results || []).map((r) => r && r.result).filter((s) => s && s.state);
       if (list.length === 0) return mainStatus;
-      list.sort((a, b) => (STATUS_RANK[b.state] || 0) - (STATUS_RANK[a.state] || 0));
-      return list[0].state === "idle" && mainStatus ? mainStatus : list[0];
+      const sorted = list.slice().sort((a, b) => (STATUS_RANK[b.state] || 0) - (STATUS_RANK[a.state] || 0));
+      return withBilingual(sorted[0].state === "idle" && mainStatus ? mainStatus : sorted[0], list);
     } catch {
       return mainStatus;
     }
+  }
+
+  // 対訳の訳文を隠す／表示する（再翻訳しない）。全フレームに同じ状態を送る
+  async function setBilingualVisibility(tabId, visible) {
+    const hidden = !visible;
+    let frameIds = [0];
+    try {
+      const frames = await probeFrames(tabId);
+      const loaded = frames.filter((f) => f.loaded).map((f) => f.frameId);
+      if (loaded.length) frameIds = loaded;
+    } catch {
+      /* メインフレームだけに送る */
+    }
+    const replies = await Promise.all(
+      frameIds.map((frameId) =>
+        chrome.tabs.sendMessage(tabId, { type: "TOGGLE_BILINGUAL_VISIBILITY", hidden }, { frameId }).catch(() => null)
+      )
+    );
+    const ok = replies.filter((r) => r && r.ok);
+    if (ok.length === 0) return { ok: true, visible: true, count: 0, nothing: true };
+    return { ok: true, visible, count: ok.reduce((s, r) => s + (Number(r.count) || 0), 0) };
+  }
+
+  // ショートカット・ポップアップ用: 今の表示状態を反転する
+  async function toggleBilingualVisibility(tabId) {
+    const status = await getStatus(tabId);
+    const visible = Boolean(status && status.bilingualHidden);
+    return setBilingualVisibility(tabId, visible);
   }
 
   global.SJT_FLOW = Object.freeze({
@@ -325,6 +358,8 @@
     aggregate,
     restore,
     cancel,
-    getStatus
+    getStatus,
+    setBilingualVisibility,
+    toggleBilingualVisibility
   });
 })(globalThis);

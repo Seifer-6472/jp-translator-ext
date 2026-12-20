@@ -1,10 +1,10 @@
-// 翻訳する文章かどうかの判定（日本語・識別子・URL などを除外する）
+// 翻訳する文章かどうかの判定（翻訳先の言語＝日本語の文章・識別子・URL などを除外する）
 (function (global) {
   "use strict";
   const SJT = (global.SJT = global.SJT || {});
   if (SJT.textFilter) return;
 
-  // 一般的な略語だけを既定で除外する（特定分野の略語はポップアップの「翻訳しない語」で追加する）
+  // 一般的な略語だけを既定で除外する（特定分野の略語は設定ページの「翻訳しない語」で追加する）
   const DEFAULT_SKIP_TERMS = [
     "url", "id", "ok", "api", "faq", "html", "css", "json", "xml",
     "http", "https", "ssh", "gpg", "ai", "ui", "ux", "pc", "os", "npm",
@@ -36,10 +36,15 @@
     return String(lang || "").trim().toLowerCase().split(/[-_]/)[0];
   }
 
-  function createContext({ skipTerms = [], pageLang = "", pageLooksJapanese = false } = {}) {
+  function createContext({ skipTerms = [], pageLang = "", targetLang = "ja", pageLooksJapanese = false } = {}) {
     const terms = new Set(DEFAULT_SKIP_TERMS);
     for (const t of skipTerms) if (typeof t === "string" && t.trim()) terms.add(t.trim().toLowerCase());
-    return { skipTerms: terms, pageLang: baseLang(pageLang), pageLooksJapanese: Boolean(pageLooksJapanese) };
+    return {
+      skipTerms: terms,
+      pageLang: baseLang(pageLang),
+      targetLang: baseLang(targetLang) || "ja",
+      pageLooksJapanese: Boolean(pageLooksJapanese)
+    };
   }
 
   // 日本語かどうか: 仮名が含まれ、仮名+漢字が他の文字以上なら日本語。
@@ -58,6 +63,13 @@
     return Boolean(ctx && ctx.pageLooksJapanese);
   }
 
+  // 翻訳先の言語で書かれた文章か（v3.1 の翻訳先は日本語だけ。Phase 3 で言語ごとの判定を加える）
+  function isTargetLanguage(text, ctx, langHint) {
+    const target = (ctx && ctx.targetLang) || "ja";
+    if (target === "ja") return isJapanese(text, ctx, langHint);
+    return false;
+  }
+
   // 仮名の割合からページが日本語中心かを推定する（漢字だけの語を中国語として訳すかの判断に使う）
   function looksJapanese(sample) {
     const letters = countMatches(RE_LETTER, sample);
@@ -70,7 +82,7 @@
     if (t.length < 2) return false;
     if (!RE_HAS_LETTER.test(t)) return false; // 文字（全言語）を含まないもの: 数字・記号だけ
     if (ctx && ctx.skipTerms.has(t.toLowerCase())) return false;
-    if (isJapanese(t, ctx, langHint)) return false;
+    if (isTargetLanguage(t, ctx, langHint)) return false;
     if (RE_COPYRIGHT.test(t) || RE_URL.test(t) || RE_EMAIL.test(t) || RE_HANDLE.test(t)) return false;
     if (RE_ABBR_NUMBER.test(t) || RE_HEX.test(t)) return false;
 
@@ -91,6 +103,7 @@
     baseLang,
     createContext,
     isJapanese,
+    isTargetLanguage,
     looksJapanese,
     shouldTranslateText
   });

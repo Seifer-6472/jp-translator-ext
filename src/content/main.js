@@ -21,8 +21,10 @@
     "CONSENT",
     "BLOCKED",
     "NO_KEY",
+    "PERMISSION_REQUIRED",
     "CONTEXT_INVALIDATED"
   ]);
+  const has = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
 
   function emptyStats() {
     return {
@@ -39,7 +41,8 @@
     status: "idle",
     gen: 0, // 実行世代: 翻訳開始・中止・復元のたびに増やし、古い処理の結果を捨てる（B-04）
     session: null,
-    engines: [],
+    plan: null, // service worker から受け取った実行計画（段の並びなど）
+    stages: [], // 実行する段（内蔵AI が使えないと分かった段は以降の自動翻訳から外す）
     enginesUsed: [],
     pageLang: "",
     filter: null,
@@ -71,7 +74,7 @@
   function usedEngineLabel() {
     const s = state.session;
     if (!s) return "";
-    const list = state.enginesUsed.length ? state.enginesUsed : state.engines.slice(0, 1);
+    const list = state.enginesUsed.length ? state.enginesUsed : state.stages.slice(0, 1).map((st) => st.id);
     const engines = list.map((e) => EN.label(e, s)).join(" → ");
     const mode = (C.DISPLAY_MODES[s.displayMode] || C.DISPLAY_MODES.bilingual).label;
     return engines ? `${engines}・${mode}` : mode;
@@ -92,7 +95,10 @@
       notes: state.notes.slice(),
       warning: state.warning,
       error: state.error,
-      watching: Boolean(watcher && watcher.active)
+      watching: Boolean(watcher && watcher.active),
+      displayMode: state.session ? state.session.displayMode : null,
+      bilingualCount: AP.bilingualCount(),
+      bilingualHidden: AP.isBilingualHidden()
     };
   }
 
@@ -108,7 +114,7 @@
     }
   }
 
-  function addSummary(summary) {
+  function addSummary(summary, { auto = false } = {}) {
     const st = state.stats;
     st.applied += summary.applied;
     st.failed += summary.failed;
@@ -119,35 +125,65 @@
     st.usage.outputTokens += summary.usage.outputTokens;
     st.usage.thoughtTokens += summary.usage.thoughtTokens;
     for (const e of summary.enginesUsed) if (!state.enginesUsed.includes(e)) state.enginesUsed.push(e);
-    // 内蔵AI が使えなかった場合は以降の自動翻訳でも試さない
-    if (summary.fallbackFrom.includes("builtin") && !summary.enginesUsed.includes("builtin")) {
-      state.engines = state.engines.filter((e) => e !== "builtin");
-    }
-    for (const e of summary.enginesUsed) {
-      if (EN.isExternal(e) && summary.fallbackFrom.includes("builtin")) {
-        addNote(`Chrome内蔵AIで翻訳できなかった部分は ${EN.label(e, state.session)} で翻訳しました（${C.ENGINES[e].service}へ送信）。`);
+    // 内蔵AI の段が使えなかった場合は以降の自動翻訳でも試さない（モデル未取得・非対応、または初回翻訳での全失敗）
+    const drop = new Set(summary.disabled);
+    if (!auto) {
+      for (const id of summary.fallbackFrom) {
+        if (id === "builtin-translator" && !state.enginesUsed.includes(id)) drop.add(id);
       }
     }
+    if (drop.size) state.stages = state.stages.filter((st) => !drop.has(st.id));
+    // 外部 API への送信は必ず明示する（S-03）
+    const localTried = summary.fallbackFrom.some((id) => EN.isLocal(id));
+    for (const e of summary.enginesUsed) {
+      if (!EN.isExternal(e)) continue;
+      const svc = C.PROVIDERS[e].service;
+      const name = EN.label(e, state.session);
+      if (localTried) addNote(`Chrome内蔵AIで翻訳できなかった部分は ${name} で翻訳しました（${svc}へ送信）。`);
+      else if (state.session.engine === "auto" && !state.plan.stages.some((st) => EN.isLocal(st.id))) {
+        const reason = state.plan.downloadNeeded ? "Chrome内蔵AIの言語モデルが未取得のため" : "Chrome内蔵AIをこの環境・言語で使えないため";
+        addNote(`${reason} ${name} で翻訳しました（${svc}へ送信）。`);
+      }
+    }
+    if (summary.downloadNeeded.length) addNote(downloadNote(summary.downloadNeeded));
+  }
+
+  function langLabel(lang) {
+    return (C.TARGET_LANGS[lang] && C.TARGET_LANGS[lang].name) || C.SOURCE_LANGS[lang] || lang;
+  }
+
+  function downloadNote(langs) {
+    const target = langLabel(state.session ? state.session.targetLang : C.DEFAULT_TARGET_LANG);
+    const pairs = langs.slice(0, 3).map((l) => `${langLabel(l)}→${target}`).join("・");
+    return `Chrome内蔵AIの言語モデル（${pairs}）が未取得です。ポップアップの「翻訳する」から取得すると、端末内で翻訳できます。`;
   }
 
   function scanOptions() {
     return {
       displayMode: state.session.displayMode,
-      markupStyle: state.engines.map((e) => EN.markupStyleFor(e)).find(Boolean) || null,
+      markupStyle: state.stages.map((st) => st.meta.markupStyle).find(Boolean) || null,
       filter: state.filter,
       ownerOf: AP.ownerOf,
       attrOwned: AP.attrOwned,
       isOwnElement: AP.isOwnElement,
       isFailedText: (t) => state.failures.has(t),
       isVolatile: AP.isVolatile,
-      noteHidden: watcher ? watcher.noteHidden : undefined
+      noteHidden: watcher ? watcher.noteHidden : undefined,
+      // 文章の <pre>（古い RFC・プレーンテキストの文書）を段落ごとに訳すための DOM 操作（dom-apply が記録して復元する）
+      lazy: state.session.lazyTranslate,
+      mutate: AP.mutate,
+      splitText: AP.splitText,
+      insertProseMark: AP.insertProseMark,
+      isProseMark: AP.isProseMark,
+      proseOriginal: AP.proseOriginal
     };
   }
 
   function pipelineContext(gen, auto) {
     return {
       session: state.session,
-      engines: state.engines,
+      stages: state.stages,
+      plan: state.plan,
       pageLang: state.pageLang,
       isCurrent: () => state.gen === gen && (!auto || canAuto()),
       auto,
@@ -178,14 +214,17 @@
     }
   }
 
-  function restoreInternal() {
+  function restoreInternal({ releaseSessions = true } = {}) {
     state.gen += 1;
     stopWatcher();
+    const hadSession = Boolean(state.session);
     AP.restoreAll();
-    EN.disposeBuiltin(); // 内蔵AI のインスタンスを解放する（B-09）
+    // service worker 側の推論を打ち切り、必要なら内蔵AI のセッションを解放してもらう（B-09）
+    if (hadSession && state.stages.some((st) => EN.isLocal(st.id))) EN.dispose({ releaseSessions });
     state.status = "idle";
     state.session = null;
-    state.engines = [];
+    state.plan = null;
+    state.stages = [];
     state.enginesUsed = [];
     state.stats = emptyStats();
     state.notes = [];
@@ -278,7 +317,7 @@
 
     const summary = await PL.translateUnits(now, pipelineContext(gen, true));
     if (state.gen !== gen) return;
-    addSummary(summary);
+    addSummary(summary, { auto: true });
     if (summary.applied + summary.same > 0) state.autoFailures = 0;
     else if (summary.failed > 0 && !summary.cancelled) state.autoFailures += 1;
 
@@ -289,7 +328,7 @@
     } else if (summary.fatal && AUTO_STOP_CODES.has(summary.fatal.code)) {
       pauseAuto("自動翻訳を停止しました: " + summary.fatal.message);
     } else if (state.autoFailures >= C.LIMITS.circuitBreakerFailures) {
-      const reason = summary.errors[0] ? "（" + summary.errors[0].message + "）" : "";
+      const reason = summary.failureErrors[0] ? "（" + summary.failureErrors[0].message + "）" : "";
       pauseAuto(`自動翻訳が ${state.autoFailures} 回続けて失敗したため停止しました${reason}。`);
     } else {
       broadcast();
@@ -338,7 +377,9 @@
 
   function fail(code, error, extra = {}) {
     stopWatcher();
-    state.status = AP.hasRecords() ? "partial" : "error";
+    const has = AP.hasRecords();
+    if (!has) AP.restoreAll(); // 収集時に作った <pre> の分割・目印も残さない
+    state.status = has ? "partial" : "error";
     state.error = error;
     broadcast();
     return { ok: false, code, error, ...extra };
@@ -352,25 +393,61 @@
     const s = raw && typeof raw === "object" ? raw : {};
     return {
       runId: typeof s.runId === "string" ? s.runId : "",
-      displayMode: Object.prototype.hasOwnProperty.call(C.DISPLAY_MODES, s.displayMode) ? s.displayMode : "bilingual",
-      engine: Object.prototype.hasOwnProperty.call(C.ENGINES, s.engine) ? s.engine : "auto",
-      sourceLang: Object.prototype.hasOwnProperty.call(C.SOURCE_LANGS, s.sourceLang) ? s.sourceLang : "auto",
-      geminiStyle: Object.prototype.hasOwnProperty.call(C.STYLES, s.geminiStyle) ? s.geminiStyle : "standard",
+      displayMode: has(C.DISPLAY_MODES, s.displayMode) ? s.displayMode : "bilingual",
+      engine: has(C.ENGINES, s.engine) ? s.engine : "auto",
+      sourceLang: has(C.SOURCE_LANGS, s.sourceLang) ? s.sourceLang : "auto",
+      targetLang: has(C.TARGET_LANGS, s.targetLang) ? s.targetLang : C.DEFAULT_TARGET_LANG,
+      bilingualStyle: has(C.BILINGUAL_STYLES, s.bilingualStyle) ? s.bilingualStyle : "standard",
+      geminiStyle: has(C.STYLES, s.geminiStyle) ? s.geminiStyle : "standard",
       geminiModel: typeof s.geminiModel === "string" ? s.geminiModel : C.DEFAULT_GEMINI_MODEL,
       geminiCustomPrompt: typeof s.geminiCustomPrompt === "string" ? s.geminiCustomPrompt : "",
       autoWatch: s.autoWatch !== false,
       lazyTranslate: s.lazyTranslate !== false,
       useCache: s.useCache !== false,
-      customSkipTerms: Array.isArray(s.customSkipTerms) ? s.customSkipTerms.filter((t) => typeof t === "string") : [],
-      cloudEngines: Array.isArray(s.cloudEngines) ? s.cloudEngines.filter((e) => e === "gemini" || e === "deepl") : [],
-      unconsentedEngines: Array.isArray(s.unconsentedEngines) ? s.unconsentedEngines.filter((e) => e === "gemini" || e === "deepl") : [],
-      externalBlocked: Boolean(s.externalBlocked)
+      customSkipTerms: Array.isArray(s.customSkipTerms) ? s.customSkipTerms.filter((t) => typeof t === "string") : []
     };
   }
 
+  function engineName(id) {
+    return (C.ENGINES[id] && C.ENGINES[id].label) || id;
+  }
+
+  // 実行できる段が 1 つもないときの案内（モデル未取得 > 同意・通信許可 > 非対応）
+  function emptyPlanFailure(session, plan) {
+    const local = session.engine === "auto" || session.engine === "builtin";
+    const pair = `${plan.sourceLangName || langLabel(plan.sourceLang) || "英語"}→${langLabel(session.targetLang)}`;
+    if (local && plan.downloadNeeded) {
+      return fail(
+        "MODEL_DOWNLOAD_REQUIRED",
+        `Chrome内蔵AIの言語モデル（${pair}）が未取得です。ツールバーの拡張機能アイコンからポップアップを開き「翻訳する」を押すと、ダウンロードしてから翻訳します。`,
+        { sourceLang: plan.sourceLang, downloadTarget: "translator" }
+      );
+    }
+    if (local && plan.promptDownloadable) {
+      return fail(
+        "MODEL_DOWNLOAD_REQUIRED",
+        "Chrome内蔵AI（Gemini Nano）のモデルが未取得です。ツールバーの拡張機能アイコンからポップアップを開くと、ダウンロードできます。",
+        { sourceLang: plan.sourceLang, downloadTarget: "prompt" }
+      );
+    }
+    if (session.engine === "auto" && plan.unconsented.length > 0 && !plan.blocked) {
+      const e = plan.unconsented[0];
+      return fail(
+        "CONSENT_REQUIRED",
+        `Chrome内蔵AIがこの環境（${pair}）では使えません。${engineName(e)} で翻訳するには送信への同意と通信の許可が必要です。`,
+        { engine: e }
+      );
+    }
+    const blockedNote = plan.blocked ? "このサイトは外部APIに送信しない設定のため、Gemini / DeepL は使えません。" : "";
+    return fail(
+      "NO_ENGINE",
+      `Chrome内蔵AIがこのブラウザ・言語（${pair}）では使えません。${blockedNote || "設定ページで Gemini または DeepL の APIキーを設定すると翻訳できます。"}`
+    );
+  }
+
   async function runTranslation(rawSession) {
-    // 前回の翻訳（途中までのものを含む）を戻してから始める（B-04）
-    restoreInternal();
+    // 前回の翻訳（途中までのものを含む）を戻してから始める（B-04。再翻訳時は内蔵AI のセッションを使い回す）
+    restoreInternal({ releaseSessions: false });
     const gen = state.gen;
     const isCurrent = () => state.gen === gen;
     const session = sanitizeSession(rawSession);
@@ -388,40 +465,37 @@
     }
 
     state.pageLang = TF.baseLang(document.documentElement && document.documentElement.getAttribute("lang"));
+    const sample = COL.sampleText(root);
     state.filter = TF.createContext({
       skipTerms: session.customSkipTerms,
       pageLang: state.pageLang,
-      pageLooksJapanese: TF.looksJapanese(COL.sampleText(root))
+      targetLang: session.targetLang,
+      pageLooksJapanese: TF.looksJapanese(sample)
     });
     state.failures = new PL.FailureMemo();
     state.budget = new PL.AutoBudget();
+    AP.configure({ bilingualStyle: session.bilingualStyle, targetLang: session.targetLang });
 
-    let engines = [];
+    let plan;
     try {
-      engines = await EN.plan(session, state.pageLang);
-    } catch {
-      engines = [];
+      plan = await EN.plan(session, { pageLang: state.pageLang, sample });
+    } catch (err) {
+      if (!isCurrent()) return cancelledResult();
+      return fail((err && err.code) || "NO_RESPONSE", (err && err.message) || "翻訳の準備ができませんでした。");
     }
     if (!isCurrent()) return cancelledResult();
-    if (engines.length === 0) {
-      if (session.engine === "auto" && session.unconsentedEngines.length > 0 && !session.externalBlocked) {
-        const e = session.unconsentedEngines[0];
-        return fail(
-          "CONSENT_REQUIRED",
-          `Chrome内蔵AIがこの環境では使えません。${C.ENGINES[e].label} で翻訳するには送信への同意が必要です。`,
-          { engine: e }
-        );
-      }
-      const blockedNote = session.externalBlocked ? "このサイトは外部APIに送信しない設定のため、Gemini / DeepL は使えません。" : "";
-      return fail(
-        "NO_ENGINE",
-        `Chrome内蔵AIがこのブラウザ・言語では使えません。${blockedNote || "Gemini または DeepL の APIキーを設定してください。"}`
-      );
-    }
-    state.engines = engines;
-    if (session.externalBlocked && session.engine === "auto") {
+    state.plan = plan;
+    if (plan.stages.length === 0) return emptyPlanFailure(session, plan);
+    state.stages = plan.stages.slice();
+    if (plan.blocked && session.engine === "auto") {
       addNote("このサイトは外部APIに送信しない設定のため、Chrome内蔵AIだけで翻訳します。");
     }
+    if (plan.styleIgnored) {
+      addNote(
+        `翻訳スタイル・追加指示は、Chrome内蔵AI（文脈重視・Gemini Nano）か Gemini API で反映されます。この環境では使えないため、標準の訳で表示しています。`
+      );
+    }
+    if (plan.downloadNeeded && !plan.stages.some((st) => st.id === "builtin-translator")) addNote(downloadNote([plan.sourceLang || "en"]));
 
     // 監視は収集の前に始める（翻訳中に起きたページの変化も取りこぼさない）
     watcher = W.createWatcher({ onFlush, onLazy, onSelect });
@@ -444,7 +518,7 @@
 
     const summary = await PL.translateUnits(now, pipelineContext(gen, false));
     if (!isCurrent()) return cancelledResult();
-    addSummary(summary);
+    addSummary(summary, { auto: false });
     state.progress = null;
 
     const succeeded = summary.applied + summary.same;
@@ -452,22 +526,26 @@
       const err = summary.fatal || summary.errors[0];
       if (
         session.engine === "auto" &&
-        !session.externalBlocked &&
-        session.unconsentedEngines.length > 0 &&
+        !plan.blocked &&
+        plan.unconsented.length > 0 &&
         !summary.enginesUsed.some((e) => EN.isExternal(e))
       ) {
-        const e = session.unconsentedEngines[0];
+        const e = plan.unconsented[0];
         return fail(
           "CONSENT_REQUIRED",
-          `Chrome内蔵AIでの翻訳に失敗しました（${(err && err.message) || "利用不可"}）。${C.ENGINES[e].label} で翻訳するには送信への同意が必要です。`,
+          `Chrome内蔵AIでの翻訳に失敗しました（${(err && err.message) || "利用不可"}）。${engineName(e)} で翻訳するには送信への同意と通信の許可が必要です。`,
           { engine: e }
         );
       }
-      return fail((err && err.code) || "FAILED", (err && err.message) || "翻訳できませんでした。");
+      const extra =
+        err && err.code === "MODEL_DOWNLOAD_REQUIRED"
+          ? { sourceLang: plan.sourceLang, downloadTarget: summary.downloadNeeded.length ? "translator" : "prompt" }
+          : {};
+      return fail((err && err.code) || "FAILED", (err && err.message) || "翻訳できませんでした。", extra);
     }
 
     if (summary.failed > 0) {
-      const reason = summary.errors[0] ? `（${summary.errors[0].message}）` : "";
+      const reason = summary.failureErrors[0] ? `（${summary.failureErrors[0].message}）` : "";
       state.warning = `一部（${summary.failed}箇所）を翻訳できませんでした${reason}。`;
     }
     state.status = summary.failed > 0 || summary.fatal ? "partial" : "translated";
@@ -477,9 +555,9 @@
       addNote("自動翻訳を停止しました: " + summary.fatal.message);
     }
     if (deferred > 0) addNote(`画面から離れた ${deferred} 箇所は、スクロールして近づいたときに翻訳します。`);
-    if (session.engine === "auto" && session.unconsentedEngines.length > 0 && summary.failed > 0) {
-      const names = session.unconsentedEngines.map((e) => C.ENGINES[e].label).join(" / ");
-      addNote(`${names} は送信への同意がないため使いませんでした。`);
+    if (session.engine === "auto" && plan.unconsented.length > 0 && summary.failed > 0) {
+      const names = plan.unconsented.map((e) => engineName(e)).join(" / ");
+      addNote(`${names} は送信への同意・通信の許可がないため使いませんでした。`);
     }
     broadcast();
     kick(); // 翻訳中に溜まったページの変化・スクロール分を処理する
@@ -505,8 +583,11 @@
     if (state.status === "idle") return { ok: true };
     state.gen += 1;
     stopWatcher();
+    if (state.stages.some((st) => EN.isLocal(st.id))) EN.dispose({ releaseSessions: false }); // service worker 側の推論も打ち切る
     state.progress = null;
-    state.status = AP.hasRecords() ? "partial" : "idle";
+    const has = AP.hasRecords();
+    if (!has) AP.restoreAll(); // 収集時に作った <pre> の分割・目印も残さない
+    state.status = has ? "partial" : "idle";
     if (state.status === "partial") addNote("翻訳を中止しました（翻訳済みの部分はそのまま表示しています）。");
     broadcast();
     return { ok: true };
@@ -516,6 +597,13 @@
     restoreInternal();
     broadcast();
     return { ok: true };
+  }
+
+  // 対訳の訳文だけを隠す／表示する（DOM はそのまま・再翻訳しない）
+  function setBilingualHidden(hidden) {
+    AP.setBilingualHidden(Boolean(hidden));
+    broadcast();
+    return { ok: true, hidden: AP.isBilingualHidden(), count: AP.bilingualCount() };
   }
 
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -535,6 +623,9 @@
         return false;
       case "GET_STATUS":
         sendResponse(snapshot());
+        return false;
+      case "TOGGLE_BILINGUAL_VISIBILITY":
+        sendResponse(setBilingualHidden(typeof msg.hidden === "boolean" ? msg.hidden : !AP.isBilingualHidden()));
         return false;
       default:
         return false;
@@ -557,6 +648,6 @@
     }
   });
 
-  SJT.main = Object.freeze({ snapshot });
+  SJT.main = Object.freeze({ snapshot, setBilingualHidden });
   SJT.ready = true;
 })(globalThis);

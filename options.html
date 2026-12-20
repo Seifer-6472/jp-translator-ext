@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>設定 - Simple JP Translator</title>
+  <link rel="stylesheet" href="src/ui/ui.css" />
+  <style>
+    body { padding: 20px 16px 48px; font-size: 14px; }
+    main { max-width: 720px; margin: 0 auto; }
+    h1 { font-size: 20px; margin-bottom: 4px; }
+    .lead { color: var(--muted); margin: 0 0 14px; }
+    section.panel { margin-top: 16px; padding: 14px 16px 16px; border: 1px solid var(--line); border-radius: 10px; }
+    section.panel > h2 { font-size: 15px; margin: 0 0 4px; }
+    section.panel > .hint:first-of-type { margin-bottom: 4px; }
+    .two { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
+    @media (max-width: 560px) { .two { grid-template-columns: 1fr; } }
+    .engine-box { margin-top: 12px; padding: 10px 12px; border-radius: 8px; background: var(--soft); }
+    .engine-box h3 { font-size: 13px; margin: 0; }
+    .state { font-size: 12px; margin-top: 6px; white-space: pre-line; }
+    .status { position: sticky; bottom: 0; background: var(--bg); padding: 6px 0; }
+    :target { scroll-margin-top: 12px; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Simple JP Translator の設定 <small id="version"></small></h1>
+    <p class="lead">変更は自動で保存されます。翻訳の開始・原文に戻す・訳文の表示切り替えは、ツールバーのアイコン（ポップアップ）から行います。</p>
+
+    <fieldset id="optionsForm" disabled>
+      <section class="panel" id="translate" aria-labelledby="h-translate">
+        <h2 id="h-translate">翻訳</h2>
+        <div class="two">
+          <div>
+            <label class="field" for="displayMode">表示モード</label>
+            <select id="displayMode"></select>
+          </div>
+          <div>
+            <label class="field" for="bilingualStyle">対訳の見た目</label>
+            <select id="bilingualStyle"></select>
+          </div>
+        </div>
+        <label class="field" for="engine">翻訳エンジン</label>
+        <select id="engine" aria-describedby="engineHint"></select>
+        <div id="engineHint" class="hint"></div>
+        <label class="field" for="sourceLang">元の言語</label>
+        <select id="sourceLang" aria-describedby="sourceLangHint"></select>
+        <div id="sourceLangHint" class="hint">自動判別では、文章ごとの言語判定・要素の lang 属性・ページの言語の順に判断します。</div>
+        <div class="two">
+          <div>
+            <label class="field" for="geminiStyle">翻訳スタイル</label>
+            <select id="geminiStyle" aria-describedby="styleHint"></select>
+          </div>
+          <div>
+            <label class="field" for="geminiCustomPrompt">追加指示（任意）</label>
+            <input id="geminiCustomPrompt" type="text" maxlength="500" placeholder="例: Rust用語は英語のまま" aria-describedby="styleHint" />
+          </div>
+        </div>
+        <div id="styleHint" class="hint">翻訳スタイルと追加指示は、Chrome内蔵AI（文脈重視・Gemini Nano）と Gemini API で反映されます。「自動」では、指定したときに Gemini Nano を優先して使います。</div>
+      </section>
+
+      <section class="panel" id="local" aria-labelledby="h-local">
+        <h2 id="h-local">Chrome内蔵AI（端末内・無料）</h2>
+        <div class="hint">APIキー不要で、ページの文章を外部に送らずに翻訳します。初回だけ言語モデルのダウンロードが必要です（ポップアップの「翻訳する」で自動的に始まります）。</div>
+        <div id="localState" class="state" aria-live="polite">確認しています…</div>
+        <div id="promptDownloadRow" class="progress-row hidden">
+          <progress id="promptProgress" max="100" value="0" aria-label="Gemini Nano のダウンロードの進み具合"></progress>
+          <span id="promptPct" class="pct">0%</span>
+          <button id="promptCancel" class="secondary inline-button" type="button">中止</button>
+        </div>
+        <div class="card-actions">
+          <button id="downloadPromptBtn" class="secondary inline-button hidden" type="button">Gemini Nano を取得</button>
+        </div>
+      </section>
+
+      <section class="panel" id="byok" aria-labelledby="h-byok">
+        <h2 id="h-byok">外部API（任意・自分のAPIキーを使う）</h2>
+        <div class="hint">Chrome内蔵AIが使えない環境や、より高い精度が必要なときに使います。表示中の文章を送信先の API に送るため、初回に送信への同意と Chrome での通信の許可を確認します。</div>
+
+        <div class="engine-box" id="geminiBox">
+          <h3>Gemini API（Google）</h3>
+          <label class="field" for="geminiApiKey">Gemini APIキー</label>
+          <input id="geminiApiKey" type="password" autocomplete="off" spellcheck="false" placeholder="AIza..." aria-describedby="geminiKeyHint" />
+          <div id="geminiKeyHint" class="hint">Google AI Studio（<a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">aistudio.google.com</a>）で取得できます。キーはこの端末の Chrome にだけ保存し、Gemini API への送信にだけ使います。</div>
+          <label class="field" for="geminiModel">Geminiモデル</label>
+          <input id="geminiModel" list="geminiModels" spellcheck="false" aria-describedby="geminiModelHint geminiModelError" />
+          <datalist id="geminiModels"></datalist>
+          <div id="geminiModelError" class="error-text hidden" role="alert">モデル名に使えるのは英数字と . _ - だけです（保存しませんでした）。</div>
+          <div id="geminiModelHint" class="hint">思考（推論）は最小限に設定します（2.5 系は無効化・Pro は最小予算、3 系以降は思考レベル MINIMAL / LOW）。通常は 3.5-flash-lite が最安・最速です。</div>
+          <div id="geminiState" class="state"></div>
+          <div class="card-actions">
+            <button id="consentGemini" class="secondary inline-button" type="button">同意して通信を許可</button>
+            <button id="revokeGemini" class="link-button" type="button">同意を取り消す</button>
+          </div>
+        </div>
+
+        <div class="engine-box" id="deepl">
+          <h3>DeepL API</h3>
+          <label class="field" for="deeplApiKey">DeepL APIキー</label>
+          <input id="deeplApiKey" type="password" autocomplete="off" spellcheck="false" placeholder="xxxx-xxxx:fx" aria-describedby="deeplKeyHint" />
+          <div id="deeplKeyHint" class="hint">DeepL のアカウントページで取得できます。末尾が :fx のキーは無料版（api-free.deepl.com）、それ以外は有料版（api.deepl.com）に送信します。</div>
+          <div id="deeplState" class="state"></div>
+          <div class="card-actions">
+            <button id="consentDeepl" class="secondary inline-button" type="button">同意して通信を許可</button>
+            <button id="revokeDeepl" class="link-button" type="button">同意を取り消す</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel" id="behavior" aria-labelledby="h-behavior">
+        <h2 id="h-behavior">動作</h2>
+        <label class="check-row">
+          <input id="autoWatch" type="checkbox" />
+          <span>ページの変化（モーダル・追加読み込み・選択肢）を自動で翻訳</span>
+        </label>
+        <label class="check-row">
+          <input id="lazyTranslate" type="checkbox" />
+          <span>画面から遠い部分はスクロールで近づいたときに翻訳（費用と待ち時間を節約）</span>
+        </label>
+        <label class="check-row">
+          <input id="useCache" type="checkbox" aria-describedby="cacheHint" />
+          <span>翻訳キャッシュを使う</span>
+        </label>
+        <div id="cacheHint" class="hint">Gemini / DeepL と Chrome内蔵AI（文脈重視・Gemini Nano）の訳を端末内に最大 30 日保存して再利用します（原文はハッシュ化して保存）。シークレットウィンドウの訳は保存しません。</div>
+      </section>
+
+      <section class="panel" id="privacy" aria-labelledby="h-privacy">
+        <h2 id="h-privacy">送信の制限・プライバシー</h2>
+        <label class="field" for="dailyCharLimit">外部APIへの送信上限（1日あたりの文字数）</label>
+        <input id="dailyCharLimit" type="number" min="0" step="1000" inputmode="numeric" aria-describedby="limitHint" />
+        <div id="limitHint" class="hint">Gemini / DeepL へ送る文字数の合計がこの値に達すると送信を止めます（0 で無制限・非推奨）。Chrome内蔵AIは対象外です。</div>
+
+        <label class="field" for="blockedSites">外部APIに送信しないサイト（1行に1つ）</label>
+        <textarea id="blockedSites" spellcheck="false" aria-describedby="blockedSitesError blockedSitesHint" placeholder="mail.example.com&#10;bank.example.co.jp"></textarea>
+        <div id="blockedSitesError" class="error-text hidden" role="alert"></div>
+        <div id="blockedSitesHint" class="hint">サブドメインも対象です。これらのサイトでは Chrome内蔵AIだけを使います。ポップアップの「このサイトは外部APIに送信しない」でも追加できます。</div>
+
+        <label class="field" for="customSkipTerms">翻訳しない語（1行またはカンマ区切り）</label>
+        <textarea id="customSkipTerms" spellcheck="false" placeholder="sip, cdr, ami" aria-describedby="skipHint"></textarea>
+        <div id="skipHint" class="hint">完全一致した短い語（略語・製品名など）は翻訳しません。</div>
+      </section>
+
+      <section class="panel" id="usage" aria-labelledby="h-usage">
+        <h2 id="h-usage">利用状況</h2>
+        <div id="usageStats" class="stats">読み込み中…</div>
+        <div class="card-actions">
+          <button id="clearCacheBtn" class="secondary inline-button" type="button">翻訳キャッシュをクリア</button>
+        </div>
+      </section>
+    </fieldset>
+
+    <section class="panel" aria-labelledby="h-about">
+      <h2 id="h-about">このアプリについて</h2>
+      <div class="row" style="justify-content:flex-start">
+        <button id="privacyLink" class="link-button" type="button">プライバシーポリシー</button>
+        <button id="shortcutsLink" class="link-button" type="button">キーボードショートカットの設定</button>
+      </div>
+      <div class="hint">既定のショートカット: Alt+Shift+K（翻訳する / 原文に戻す）。「対訳の訳文を隠す / 表示する」には、ショートカットの設定画面で好きなキーを割り当てられます。</div>
+    </section>
+
+    <div id="status" class="status" role="status" aria-live="polite"></div>
+  </main>
+
+  <script src="src/shared/config.js"></script>
+  <script src="src/shared/settings.js"></script>
+  <script src="src/ui/common.js"></script>
+  <script src="options.js"></script>
+</body>
+</html>

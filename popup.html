@@ -4,169 +4,43 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Simple JP Translator</title>
+  <link rel="stylesheet" href="src/ui/ui.css" />
   <style>
-    :root {
-      color-scheme: light dark;
-      --fg: #202124;
-      --muted: #5f6368;
-      --bg: #ffffff;
-      --line: #dadce0;
-      --soft: #f1f3f4;
-      --accent: #1a73e8;
-      --accent-fg: #ffffff;
-      --danger: #c5221f;
-      --warn-bg: #fef7e0;
-      --warn-line: #f9ab00;
-    }
-    @media (prefers-color-scheme: dark) {
-      :root {
-        --fg: #e8eaed;
-        --muted: #9aa0a6;
-        --bg: #202124;
-        --line: #5f6368;
-        --soft: #303134;
-        --accent: #8ab4f8;
-        --accent-fg: #202124;
-        --danger: #f28b82;
-        --warn-bg: #3c3220;
-        --warn-line: #fdd663;
-      }
-    }
-    body {
-      width: 320px;
-      max-width: 100%;
-      padding: 14px;
-      margin: 0;
-      box-sizing: border-box;
-      font-family: system-ui, sans-serif;
-      font-size: 13px;
-      color: var(--fg);
-      background: var(--bg);
-    }
-    h1 { font-size: 15px; margin: 0 0 10px; display: flex; justify-content: space-between; align-items: baseline; }
-    h1 small { font-size: 11px; font-weight: normal; color: var(--muted); }
-    fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
-    label.field { display: block; margin: 9px 0 4px; font-weight: 600; }
-    select, input[type="text"], input[type="password"], input[type="number"], input[list], textarea, button {
-      width: 100%;
-      box-sizing: border-box;
-      padding: 7px 8px;
-      border-radius: 6px;
-      font: inherit;
-      color: var(--fg);
-      background: var(--bg);
-    }
-    select, input[type="text"], input[type="password"], input[type="number"], input[list], textarea {
-      border: 1px solid var(--line);
-    }
-    textarea { resize: vertical; min-height: 52px; }
-    [aria-invalid="true"] { border-color: var(--danger) !important; }
-    .group { margin-top: 8px; padding-top: 4px; border-top: 1px solid var(--soft); }
-    .hidden { display: none !important; }
-    .hint { font-size: 11px; color: var(--muted); margin-top: 3px; line-height: 1.45; }
-    .error-text { font-size: 11px; color: var(--danger); margin-top: 3px; }
-    .check-row { display: flex; align-items: flex-start; gap: 6px; margin: 7px 0; font-weight: 500; cursor: pointer; }
-    .check-row input[type="checkbox"] { width: auto; margin: 2px 0 0; }
-    .actions { display: flex; gap: 8px; margin-top: 12px; }
-    button { border: none; cursor: pointer; font-weight: 600; }
-    button:disabled { opacity: 0.55; cursor: default; }
-    button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus-visible {
-      outline: 2px solid var(--accent);
-      outline-offset: 1px;
-    }
-    .primary { background: var(--accent); color: var(--accent-fg); }
-    .secondary { background: var(--soft); color: var(--fg); }
-    .link-button {
-      width: auto;
-      padding: 3px 6px;
-      font-size: 11px;
-      font-weight: 500;
-      background: transparent;
-      color: var(--muted);
-      text-decoration: underline;
-    }
-    #status {
-      margin-top: 10px;
-      font-size: 12px;
-      min-height: 18px;
-      line-height: 1.5;
-      overflow-wrap: anywhere;
-      white-space: pre-line;
-    }
-    #status.error { color: var(--danger); }
-    #consentPanel {
-      margin-top: 10px;
-      padding: 10px;
-      border: 1px solid var(--warn-line);
-      border-radius: 8px;
-      background: var(--warn-bg);
-      line-height: 1.5;
-    }
-    #consentPanel h2 { font-size: 13px; margin: 0 0 6px; }
-    #consentPanel ul { margin: 4px 0 8px; padding-left: 18px; }
-    details { margin-top: 12px; border-top: 1px solid var(--soft); padding-top: 6px; }
-    summary { cursor: pointer; font-weight: 600; padding: 2px 0; }
-    .row { display: flex; gap: 6px; align-items: center; justify-content: space-between; }
-    .stats { font-size: 11px; color: var(--muted); line-height: 1.5; white-space: pre-line; margin-top: 4px; }
+    body { width: 340px; max-width: 100%; padding: 14px; }
+    .quick { display: grid; grid-template-columns: auto 1fr; gap: 6px 8px; align-items: center; }
+    .quick label { font-weight: 600; white-space: nowrap; }
+    .footer { margin-top: 10px; padding-top: 6px; border-top: 1px solid var(--soft); display: flex; gap: 2px 10px; flex-wrap: wrap; }
+    .footer .link-button { padding-left: 0; padding-right: 0; }
   </style>
 </head>
 <body>
   <h1>日本語ページ翻訳 <small id="version"></small></h1>
 
-  <fieldset id="settingsForm" disabled>
-    <label class="field" for="displayMode">表示モード</label>
+  <fieldset id="settingsForm" class="quick" disabled>
+    <label for="displayMode">表示モード</label>
     <select id="displayMode"></select>
-
-    <label class="field" for="engine">翻訳エンジン</label>
+    <label for="engine">翻訳エンジン</label>
     <select id="engine" aria-describedby="engineHint"></select>
-    <div id="engineHint" class="hint"></div>
-
-    <div id="builtinGroup" class="group">
-      <label class="field" for="sourceLang">元の言語（内蔵AI用）</label>
-      <select id="sourceLang"></select>
-      <div class="hint">自動判別では、文章ごとの言語判定・要素の lang 属性・ページの言語の順に判断します。</div>
-    </div>
-
-    <div id="geminiGroup" class="group">
-      <label class="field" for="geminiStyle">翻訳スタイル</label>
-      <select id="geminiStyle"></select>
-
-      <label class="field" for="geminiCustomPrompt">追加指示（任意）</label>
-      <input id="geminiCustomPrompt" type="text" maxlength="500" placeholder="例: Rust用語は英語のまま / 箇条書きは簡潔に" />
-
-      <label class="field" for="geminiApiKey">Gemini APIキー</label>
-      <input id="geminiApiKey" type="password" autocomplete="off" spellcheck="false" placeholder="AIza..." />
-
-      <label class="field" for="geminiModel">Geminiモデル</label>
-      <input id="geminiModel" list="geminiModels" spellcheck="false" aria-describedby="geminiModelHint geminiModelError" />
-      <datalist id="geminiModels"></datalist>
-      <div id="geminiModelError" class="error-text hidden" role="alert">モデル名に使えるのは英数字と . _ - だけです（保存しませんでした）。</div>
-      <div id="geminiModelHint" class="hint">思考（推論）は最小限に設定します（2.5 系は無効化・Pro は最小予算、3 系以降は思考レベル MINIMAL / LOW）。通常は 3.5-flash-lite が最安・最速です。</div>
-    </div>
-
-    <div id="deeplGroup" class="group">
-      <label class="field" for="deeplApiKey">DeepL APIキー</label>
-      <input id="deeplApiKey" type="password" autocomplete="off" spellcheck="false" placeholder="xxxx-xxxx:fx" />
-    </div>
-
-    <div class="group">
-      <label class="check-row">
-        <input id="autoWatch" type="checkbox" />
-        <span>ページの変化（モーダル・追加読み込み・選択肢）を自動で翻訳</span>
-      </label>
-      <label class="check-row">
-        <input id="lazyTranslate" type="checkbox" />
-        <span>画面から遠い部分はスクロールで近づいたときに翻訳（費用を節約）</span>
-      </label>
-      <label class="check-row">
-        <input id="useCache" type="checkbox" aria-describedby="cacheHint" />
-        <span>翻訳キャッシュを使う</span>
-      </label>
-      <div id="cacheHint" class="hint">Gemini / DeepL の訳を端末内に最大 30 日保存して再利用します（Chrome内蔵AIは端末内で処理するため対象外）。シークレットウィンドウの訳は保存しません。</div>
-    </div>
   </fieldset>
+  <div id="engineHint" class="hint"></div>
 
-  <div id="consentPanel" class="hidden" role="region" aria-labelledby="consentTitle">
+  <section id="envCard" class="card hidden" aria-live="polite">
+    <div class="card-title"><span class="dot" aria-hidden="true"></span><span class="card-title-text"></span></div>
+    <ul class="card-lines"></ul>
+    <div id="downloadRow" class="progress-row hidden">
+      <progress id="downloadProgress" max="100" value="0" aria-label="モデルのダウンロードの進み具合"></progress>
+      <span id="downloadPct" class="pct">0%</span>
+      <button id="downloadCancel" class="secondary inline-button" type="button">中止</button>
+    </div>
+    <div class="card-actions">
+      <button id="downloadPromptBtn" class="secondary inline-button hidden" type="button">Gemini Nano を取得</button>
+      <button id="setupByokBtn" class="secondary inline-button hidden" type="button">Gemini APIキーを設定して使う</button>
+      <button id="openOptionsBtn" class="secondary inline-button hidden" type="button">設定ページを開く</button>
+      <button id="blockThisSite" class="link-button hidden" type="button">このサイトは外部APIに送信しない</button>
+    </div>
+  </section>
+
+  <div id="consentPanel" class="consent hidden" role="region" aria-labelledby="consentTitle">
     <h2 id="consentTitle"></h2>
     <div id="consentBody"></div>
     <div class="actions">
@@ -178,51 +52,21 @@
   <div class="actions">
     <button id="translateBtn" class="primary" type="button" disabled>翻訳する</button>
     <button id="restoreBtn" class="secondary" type="button" disabled>原文に戻す</button>
+    <button id="toggleBilingualBtn" class="secondary" type="button" disabled aria-pressed="false">訳を隠す</button>
   </div>
 
-  <div id="status" role="status" aria-live="polite" aria-busy="false"></div>
+  <div id="status" class="status" role="status" aria-live="polite" aria-busy="false"></div>
 
-  <details id="advanced">
-    <summary>詳細設定・利用状況</summary>
-    <fieldset id="advancedForm" disabled>
-      <label class="field" for="dailyCharLimit">外部APIへの送信上限（1日あたりの文字数）</label>
-      <input id="dailyCharLimit" type="number" min="0" step="1000" inputmode="numeric" />
-      <div class="hint">Gemini / DeepL へ送る文字数の合計がこの値に達すると送信を止めます（0 で無制限・非推奨）。</div>
-
-      <label class="field" for="blockedSites">外部APIに送信しないサイト（1行に1つ）</label>
-      <textarea id="blockedSites" spellcheck="false" aria-describedby="blockedSitesError blockedSitesHint" placeholder="mail.example.com&#10;bank.example.co.jp"></textarea>
-      <div id="blockedSitesError" class="error-text hidden" role="alert"></div>
-      <div class="row">
-        <div id="blockedSitesHint" class="hint">サブドメインも対象です。これらのサイトでは Chrome内蔵AIだけを使います。</div>
-        <button id="blockThisSite" class="link-button" type="button">このサイトを追加</button>
-      </div>
-
-      <label class="field" for="customSkipTerms">翻訳しない語（1行またはカンマ区切り）</label>
-      <textarea id="customSkipTerms" spellcheck="false" placeholder="sip, cdr, ami"></textarea>
-      <div class="hint">完全一致した短い語（略語・製品名など）は翻訳しません。</div>
-
-      <div class="group">
-        <div class="field" style="font-weight:600;margin-top:8px">外部送信への同意</div>
-        <div id="consentState" class="stats"></div>
-        <div class="row">
-          <button id="revokeGemini" class="link-button" type="button">Gemini の同意を取り消す</button>
-          <button id="revokeDeepl" class="link-button" type="button">DeepL の同意を取り消す</button>
-        </div>
-      </div>
-
-      <div class="group">
-        <div class="field" style="font-weight:600;margin-top:8px">利用状況</div>
-        <div id="usageStats" class="stats">読み込み中…</div>
-        <div class="row" style="justify-content:flex-end">
-          <button id="clearCacheBtn" class="link-button" type="button">翻訳キャッシュをクリア</button>
-        </div>
-      </div>
-    </fieldset>
-  </details>
+  <div class="footer">
+    <button id="settingsLink" class="link-button" type="button">設定（APIキー・詳細）</button>
+    <button id="privacyLink" class="link-button" type="button">プライバシーポリシー</button>
+    <button id="shortcutsLink" class="link-button" type="button">ショートカット</button>
+  </div>
 
   <script src="src/shared/config.js"></script>
   <script src="src/shared/settings.js"></script>
   <script src="src/shared/tab-flow.js"></script>
+  <script src="src/ui/common.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

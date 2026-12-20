@@ -1,11 +1,23 @@
 {
   "name": "simple-jp-translator-tests",
   "private": true,
-  "description": "E2E tests for Simple JP Translator (loads the extension into real Chrome with mocked Gemini/DeepL APIs)",
+  "description": "Development tooling for Simple JP Translator: E2E tests (real Chrome with mocked AI/APIs), unit tests, ESLint and store-package checks. Not included in the extension package.",
   "scripts": {
-    "test:e2e": "node e2e/run.js"
+    "check": "node ../scripts/check-syntax.mjs",
+    "lint": "cd .. && eslint -c tests/eslint.config.mjs .",
+    "test:unit": "node --test unit/",
+    "test:e2e": "node e2e/run.js",
+    "package": "node ../scripts/package.mjs",
+    "package:check": "node ../scripts/package.mjs --check",
+    "test": "npm run check && npm run lint && npm run test:unit && npm run package:check"
+  },
+  "engines": {
+    "node": ">=22.12"
   },
   "devDependencies": {
-    "puppeteer-core": "^24.43.1"
+    "@eslint/js": "10.0.1",
+    "eslint": "10.15.0",
+    "globals": "17.14.0",
+    "puppeteer-core": "^26.0.0"
   }
 }
